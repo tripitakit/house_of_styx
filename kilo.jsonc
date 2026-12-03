@@ -1,0 +1,7 @@
+{
+  "$schema": "https://app.kilo.ai/config.json",
+  // Configurazione Kilo Code: carica esclusivamente le regole del ruolo QA/Qwen
+  "instructions": [
+    ".kilo/rules/*.md"
+  ]
+}
