@@ -1,0 +1,76 @@
+{
+  "meta": {
+    "name": "Venus VIRA cloud-layer profile (The House of Styx PoC)",
+    "source": "Venus International Reference Atmosphere (VIRA, Seiff et al. 1985), rounded for gameplay",
+    "units": {
+      "alt_km": "km",
+      "temp_c": "degC",
+      "pressure_bar": "bar",
+      "density_kg_m3": "kg/m^3",
+      "wind_speed_ms": "m/s (zonal super-rotation, +X)",
+      "acid_intensity": "0..1 (H2SO4 droplet intensity)",
+      "fog_density": "Godot exponential fog density"
+    }
+  },
+  "constants": {
+    "altitude_min_km": 40.0,
+    "altitude_max_km": 70.0,
+    "world_y_per_km": 40.0,
+    "venus_gravity_ms2": 8.87,
+    "ref_density_kg_m3": 1.225,
+    "rarefaction_density_threshold": 0.25,
+    "balloon_equilibrium_alt_km": 53.0,
+    "lethal_heat_alt_km": 44.0,
+    "lethal_temp_c": 117.0,
+    "overheat_temp_threshold_c": 80.0,
+    "safety_floor_alt_km": 39.5,
+    "dock_max_speed_ms": 18.0
+  },
+  "layers": [
+    { "alt_km": 40.0, "temp_c": 143.0, "pressure_bar": 3.55, "density_kg_m3": 4.45,  "wind_speed_ms": 45.0,  "acid_intensity": 0.30, "fog_color_hex": "#7a220c", "fog_density": 0.0140 },
+    { "alt_km": 45.0, "temp_c": 110.0, "pressure_bar": 2.01, "density_kg_m3": 2.73,  "wind_speed_ms": 55.0,  "acid_intensity": 0.75, "fog_color_hex": "#9e4414", "fog_density": 0.0105 },
+    { "alt_km": 50.0, "temp_c": 75.0,  "pressure_bar": 1.08, "density_kg_m3": 1.62,  "wind_speed_ms": 65.0,  "acid_intensity": 0.95, "fog_color_hex": "#c97e24", "fog_density": 0.0075 },
+    { "alt_km": 55.0, "temp_c": 27.0,  "pressure_bar": 0.53, "density_kg_m3": 0.94,  "wind_speed_ms": 75.0,  "acid_intensity": 0.65, "fog_color_hex": "#dfc05a", "fog_density": 0.0048 },
+    { "alt_km": 60.0, "temp_c": -10.0, "pressure_bar": 0.24, "density_kg_m3": 0.47,  "wind_speed_ms": 90.0,  "acid_intensity": 0.30, "fog_color_hex": "#ece09a", "fog_density": 0.0028 },
+    { "alt_km": 65.0, "temp_c": -30.0, "pressure_bar": 0.10, "density_kg_m3": 0.21,  "wind_speed_ms": 100.0, "acid_intensity": 0.10, "fog_color_hex": "#f4f0cc", "fog_density": 0.0014 },
+    { "alt_km": 70.0, "temp_c": -43.0, "pressure_bar": 0.04, "density_kg_m3": 0.085, "wind_speed_ms": 108.0, "acid_intensity": 0.02, "fog_color_hex": "#fbfbe8", "fog_density": 0.0006 }
+  ],
+  "habitats": [
+    {
+      "id": "relais_daquillon",
+      "name": "Relais D'Aquillon",
+      "alt_km": 52.0,
+      "pos_xz": [0.0, 0.0],
+      "style": "frontier_aerostat",
+      "is_spawn": true,
+      "description": "Avamposto familiare dei coureurs des vents nella fascia temperata (~1 bar)."
+    },
+    {
+      "id": "causapscal_profondeurs",
+      "name": "Causapscal-des-Profondeurs",
+      "alt_km": 46.0,
+      "pos_xz": [320.0, -240.0],
+      "style": "bio_trawler",
+      "is_spawn": false,
+      "description": "Aerostato biologico della famiglia D'Aquillon nelle profondita' calde e acide."
+    },
+    {
+      "id": "poste_saint_laurent",
+      "name": "Poste Saint-Laurent",
+      "alt_km": 56.0,
+      "pos_xz": [-360.0, -280.0],
+      "style": "colony_relay",
+      "is_spawn": false,
+      "description": "Stazione eolica/solare intermedia de La Colonie."
+    },
+    {
+      "id": "causapscal_vents",
+      "name": "Causapscal-des-Vents",
+      "alt_km": 61.5,
+      "pos_xz": [120.0, -620.0],
+      "style": "colony_aerostat",
+      "is_spawn": false,
+      "description": "Grande aerostato amministrativo superiore vicino al limite di rarefazione."
+    }
+  ]
+}

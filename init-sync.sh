@@ -1,20 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Script di inizializzazione rapida per la collaborazione in VS Code:
-# Antigravity (Gemini) + Claude Code + Kilo Code (Qwen)
+# Script di inizializzazione rapida per la collaborazione in VS Code (2 agenti):
+# Antigravity (Gemini) + Claude Code
 
 mkdir -p .agent-sync scripts
 
 echo "IDLE" > .agent-sync/STATE
 echo "1" > .agent-sync/ITERATION
-touch .agent-sync/SPEC.md .agent-sync/QA_REPORT.md .agent-sync/REVIEW.md
+touch .agent-sync/SPEC.md .agent-sync/REVIEW.md
 
 if [[ -f "agent-watcher.sh" ]]; then
   chmod +x agent-watcher.sh
-  if [[ ! -f "scripts/agent-watcher.sh" ]]; then
-    cp agent-watcher.sh scripts/agent-watcher.sh
-  fi
+  cp agent-watcher.sh scripts/agent-watcher.sh
 fi
 
 if [[ -f "scripts/agent-watcher.sh" ]]; then

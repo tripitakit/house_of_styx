@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Watcher di notifica per workflow multi-agente in VS Code:
-# Antigravity (Gemini) + Claude Code + Kilo Code (Qwen)
+# Watcher di notifica per workflow multi-agente in VS Code (2 agenti):
+# Antigravity (Gemini) + Claude Code
 
 SYNC_DIR="${SYNC_DIR:-.agent-sync}"
 STATE_FILE="$SYNC_DIR/STATE"
@@ -21,12 +21,11 @@ if [[ -t 1 ]]; then
   C_BOLD='\033[1m'
   C_BLUE='\033[1;34m'
   C_MAGENTA='\033[1;35m'
-  C_CYAN='\033[1;36m'
   C_GREEN='\033[1;32m'
   C_RED='\033[1;31m'
   C_YELLOW='\033[1;33m'
 else
-  C_RESET='' C_BOLD='' C_BLUE='' C_MAGENTA='' C_CYAN='' C_GREEN='' C_RED='' C_YELLOW=''
+  C_RESET='' C_BOLD='' C_BLUE='' C_MAGENTA='' C_GREEN='' C_RED='' C_YELLOW=''
 fi
 
 if [[ ! -f "$STATE_FILE" ]]; then
@@ -86,7 +85,7 @@ print_handoff() {
 last_key=""
 
 echo "[watcher] Avviato su '$STATE_FILE' (MAX_ITERATIONS=$MAX_ITERATIONS, POLL=${POLL_INTERVAL}s)"
-echo "[watcher] Modalità VS Code Extensions (Antigravity / Claude Code / Kilo Code)."
+echo "[watcher] Modalità VS Code Extensions (Antigravity / Claude Code)."
 echo "[watcher] Premi Ctrl+C per fermare il watcher."
 
 while true; do
@@ -113,17 +112,12 @@ while true; do
       IMPLEMENTING)
         print_handoff "$C_MAGENTA" "$current_state" "$current_iter" \
           "Claude Code" \
-          "Implementa SPEC.md / risolvi QA_REPORT.md o REVIEW.md."
-        ;;
-      TESTING)
-        print_handoff "$C_CYAN" "$current_state" "$current_iter" \
-          "Kilo Code (Qwen)" \
-          "Scrivi/esegui test, type-check e linter; aggiorna .agent-sync/QA_REPORT.md."
+          "Implementa SPEC.md + test, risolvi REVIEW.md ed esegui la suite QA locale."
         ;;
       REVIEWING)
         print_handoff "$C_BLUE" "$current_state" "$current_iter" \
           "Antigravity (Gemini)" \
-          "Verifica git diff e QA_REPORT.md rispetto a SPEC.md; approva o richiedi fix."
+          "Esegui verifica QA indipendente (test/linter) e code review contro SPEC.md."
         ;;
       DONE)
         printf '\n%b[%s] COMPLETATO (STATE=DONE, Iterazione %s/%s).%b\n' \
@@ -133,9 +127,9 @@ while true; do
         break
         ;;
       BLOCKED)
-        printf '\n%b[%s] BLOCCATO (STATE=BLOCKED, Iterazione %s/%s). Controlla .agent-sync/REVIEW.md e .agent-sync/QA_REPORT.md.%b\n' \
+        printf '\n%b[%s] BLOCCATO (STATE=BLOCKED, Iterazione %s/%s). Controlla .agent-sync/REVIEW.md.%b\n' \
           "$C_RED" "$(date '+%H:%M:%S')" "$current_iter" "$MAX_ITERATIONS" "$C_RESET"
-        send_desktop_notify "Multi-Agent: BLOCKED" "Intervento umano richiesto. Controlla REVIEW.md e QA_REPORT.md." "critical"
+        send_desktop_notify "Multi-Agent: BLOCKED" "Intervento umano richiesto. Controlla REVIEW.md." "critical"
         last_key="$current_key"
         break
         ;;

@@ -1,50 +1,40 @@
-# Guida Rapida: Collaborazione Multi-Agente in VS Code (Antigravity + Claude Code + Kilo Code)
+# Guida Rapida: Collaborazione Multi-Agente in VS Code (Antigravity + Claude Code)
 
-Questo pacchetto coordina tre estensioni ufficiali di **VS Code** sullo stesso repository Git tramite file di stato condivisi in `.agent-sync/`:
+Questo pacchetto coordina due estensioni ufficiali di **VS Code** sullo stesso repository tramite file di stato condivisi in `.agent-sync/`:
 
-- **Antigravity (Gemini)** — *Principal Software Architect & Final Code Reviewer* (`PLANNING`, `REVIEWING`)
-- **Claude Code** — *Senior Core Developer* (`IMPLEMENTING`)
-- **Kilo Code (Qwen)** — *QA Automation, Test Engineer & Linter Gatekeeper* (`TESTING`)
+- **Antigravity (Gemini)** — *Principal Software Architect, QA Gatekeeper & Final Code Reviewer* (`PLANNING`, `REVIEWING`)
+- **Claude Code** — *Senior Core Developer & Test Engineer* (`IMPLEMENTING`)
 
 ---
 
 ## Struttura del Pacchetto (isolamento ruoli senza conflitti)
 
-Ogni estensione legge **solo** il proprio file di istruzioni, evitando contaminazioni tra ruoli:
+Ogni estensione legge **solo** il proprio file di istruzioni:
 
 ```text
 .
 ├── GEMINI.md                     # Caricato solo da Antigravity (Gemini)
 ├── .claude/
-│   └── CLAUDE.md                 # Caricato solo da Claude Code (evita il fallback di Kilo su CLAUDE.md in root)
-├── .kilo/
-│   └── rules/
-│       └── qa-engineer.md        # Caricato solo da Kilo Code (Qwen)
-├── kilo.jsonc                    # Dichiara esplicitamente ".kilo/rules/*.md" per Kilo Code
+│   └── CLAUDE.md                 # Caricato solo da Claude Code
 ├── init-sync.sh                  # Inizializza .agent-sync/ e .gitignore
 ├── agent-watcher.sh              # Watcher di notifica nel terminale di VS Code (no tmux)
 └── README_SETUP.md
 ```
 
-> **Nota su `AGENTS.md`:** non mettere mai regole specifiche di un singolo ruolo in `AGENTS.md`, perché viene caricato sia da Antigravity che da Kilo Code. Usalo eventualmente solo per convenzioni *condivise* del progetto (stack, comandi di build/test).
->
-> **Nota su Kilo Code:** le versioni recenti usano `.kilo/rules/` + `kilo.jsonc`. Per verificare che Kilo stia caricando correttamente la regola, apri in Kilo: *Settings → Agent Behaviour → Rules* (o chiedi a Kilo *"Qual è il tuo ruolo in questo progetto?"*).
+> **Nota su `AGENTS.md`:** non mettere regole specifiche di un singolo ruolo in `AGENTS.md`, perché viene caricato da più estensioni. Usalo eventualmente solo per convenzioni *condivise* del progetto.
 
 ---
 
 ## Flusso degli Stati
 
 ```text
-IDLE -> PLANNING (Antigravity)
+IDLE -> PLANNING (Antigravity / Gemini)
           │
           ▼
-     IMPLEMENTING (Claude Code) ◄──────────────────┐
-          │                                        │
-          ▼                                        │ (Fail / Fix richiesti, ITERATION +1)
-       TESTING (Kilo Code / Qwen) ─────────────────┤
-          │ (PASS)                                 │
-          ▼                                        │
-      REVIEWING (Antigravity) ─────────────────────┘
+     IMPLEMENTING (Claude Code: codice + test + verifica locale) ◄──┐
+          │                                                         │
+          ▼                                                         │ (Fail / Fix richiesti, ITERATION +1)
+      REVIEWING (Antigravity / Gemini: QA indipendente + Review) ───┘
           │ (APPROVED)
           ▼
         DONE   (oppure BLOCKED se ITERATION > 6)
@@ -57,14 +47,13 @@ IDLE -> PLANNING (Antigravity)
 1. Copia nella root del tuo progetto:
    - `GEMINI.md`
    - `.claude/`
-   - `.kilo/` e `kilo.jsonc`
    - `init-sync.sh` e `agent-watcher.sh`
 2. Inizializza la cartella di sincronizzazione:
    ```bash
    chmod +x init-sync.sh agent-watcher.sh
    ./init-sync.sh
    ```
-3. Apri il repository in **VS Code** con i pannelli delle tre estensioni (**Antigravity**, **Claude Code**, **Kilo Code** configurato su Qwen).
+3. Apri il repository in **VS Code** con i pannelli di **Antigravity** e **Claude Code**.
 4. Nel terminale integrato di VS Code avvia il watcher di notifica:
    ```bash
    ./scripts/agent-watcher.sh
