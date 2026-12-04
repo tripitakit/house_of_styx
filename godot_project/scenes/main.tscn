@@ -1,10 +1,11 @@
-[gd_scene load_steps=6 format=3]
+[gd_scene load_steps=7 format=3]
 
 [ext_resource type="Script" path="res://src/main.gd" id="1_main"]
 [ext_resource type="Script" path="res://src/atmosphere_visuals.gd" id="2_visuals"]
 [ext_resource type="Script" path="res://src/player_controller.gd" id="3_player"]
 [ext_resource type="Script" path="res://src/chase_camera.gd" id="4_camera"]
 [ext_resource type="Script" path="res://src/hud_controller.gd" id="5_hud"]
+[ext_resource type="Script" path="res://src/procedural_audio.gd" id="6_audio"]
 
 [node name="Main" type="Node3D"]
 script = ExtResource("1_main")
@@ -26,3 +27,6 @@ script = ExtResource("4_camera")
 
 [node name="HUD" type="CanvasLayer" parent="."]
 script = ExtResource("5_hud")
+
+[node name="ProceduralAudio" type="Node" parent="."]
+script = ExtResource("6_audio")

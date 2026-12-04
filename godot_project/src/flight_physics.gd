@@ -3,7 +3,10 @@ extends RefCounted
 ## Aerodinamica del wing-kit motorizzato nell'atmosfera di Venere.
 ##
 ## Tutte le "forze" sono accelerazioni (m/s^2) per un pilota di massa unitaria.
-## Portanza, resistenza e spinta del propulsore intubato dipendono dalla densita' rho.
+## Modello a conservazione dell'energia: la portanza e' sempre perpendicolare alla
+## velocita' relativa all'aria (non aggiunge ne' toglie energia cinetica), la resistenza
+## e' opposta al flusso e la spinta del flatpack resta sotto la gravita' (T/W < 1).
+## Cabrare converte velocita' in quota; oltre STALL_AOA_RAD l'ala stalla.
 ## Sopra ~64 km (rho < 0.25 kg/m^3) scatta lo stallo da rarefazione: ne' ali ne' motore
 ## possono sostenere la quota e il pilota ricade verso strati piu' densi.
 
@@ -19,22 +22,29 @@ const WIND_DRIFT_SCALE: float = 0.12
 const DENSITY_FACTOR_MIN: float = 0.04
 const DENSITY_FACTOR_MAX: float = 2.2
 
-## Portanza: a = LIFT_COEFF * rho * v_forward^2 (volo livellato a ~30 m/s a 52 km).
-const LIFT_COEFF: float = 0.0075
-const MAX_LIFT_ACCEL: float = 14.2
+## Carico alare S/m (~3.4 m^2 per ~95 kg di pilota + tuta + flatpack).
+const WING_AREA_OVER_MASS: float = 0.036
+## Polare: CL(aoa) lineare fino allo stallo, CD = CD0 + k * CL^2 (+ extra in stallo).
+const CL_ZERO: float = 0.38                     # portanza a aoa 0 (volo livellato ~30 m/s a 52 km)
+const CL_SLOPE: float = 3.2                     # pendenza per radiante di aoa
+const CL_MAX: float = 1.45                      # picco prima dello stallo
+const STALL_AOA_RAD: float = 0.34               # ~19.5 gradi: soglia dello stallo aerodinamico
+const STALL_BLEND_RAD: float = 0.45             # ampiezza della transizione verso lo stallo profondo
+const CD_ZERO: float = 0.07                     # resistenza parassita (tuta + flatpack + profilo)
+const INDUCED_DRAG_K: float = 0.072             # resistenza indotta k * CL^2
+const STALL_DRAG_EXTRA: float = 0.42            # resistenza aggiuntiva in stallo profondo
+const SIDE_DRAG_COEFF: float = 0.45             # smorzamento dello scivolamento laterale (dissipativo)
+const MAX_LIFT_ACCEL: float = 16.0              # tetto numerico anti-esplosione
+const BASE_LINEAR_DRAG: float = 0.015
+## Sotto questa velocita' di avanzamento l'ala non porta piu' (stallo per bassa velocita').
+const STALL_MIN_FORWARD_SPEED: float = 9.0
 
-## Spinta del propulsore intubato: a = THRUST_MAX_ACCEL * input * clamp(rho / 0.55, 0.08, 1.15).
-const THRUST_MAX_ACCEL: float = 12.0
-const THRUST_DENSITY_REF: float = 0.55
+## Propulsore flatpack: a = THRUST_MAX_ACCEL * input * clamp(rho / 0.45, 0.08, 1.15).
+## Massimo 4.5 * 1.15 = 5.175 m/s^2 (~0.58 g): salita agevole fino a 61.5 km (~42 s), mai razzo.
+const THRUST_MAX_ACCEL: float = 4.5
+const THRUST_DENSITY_REF: float = 0.45
 const THRUST_FACTOR_MIN: float = 0.08
 const THRUST_FACTOR_MAX: float = 1.15
-
-## Resistenza: quadratica in rho * |v_air| + piccola componente lineare.
-const DRAG_COEFF: float = 0.0029
-const BASE_LINEAR_DRAG: float = 0.02
-
-## Allineamento aerodinamico della velocita' al muso (effetto "banderuola" delle ali).
-const ALIGN_RATE: float = 1.6
 
 ## Pallone di sicurezza.
 const BALLOON_LIFT_GAIN: float = 0.6            # m/s^2 per km di scarto * densita'
@@ -50,6 +60,12 @@ const STALL_MIN_SINK_ACCEL: float = 2.2         # caduta minima garantita (m/s^2
 ## Turbolenza deterministica (somma di sinusoidi, niente casualita').
 const TURBULENCE_ACCEL: float = 1.6
 
+## Correnti meteo (WeatherSystem): accoppiamento convettivo verticale e trascinamento orizzontale.
+const CONVECTIVE_COUPLE: float = 0.75
+const CONVECTIVE_DENSITY_MIN: float = 0.25
+const CONVECTIVE_DENSITY_MAX: float = 1.6
+const FLOW_DRAG_COUPLE: float = 0.35
+
 var turbulence_enabled: bool = true
 var _time: float = 0.0
 
@@ -60,9 +76,12 @@ func compute_step(
 	atmo: Dictionary,
 	thrust_input: float,
 	balloon_active: bool,
-	dt: float
+	dt: float,
+	extra_wind: Vector3 = Vector3.ZERO
 ) -> Dictionary:
 	var v := _sanitize_vector(velocity)
+	# Vortici, updraft e downdraft di WeatherSystem (ZERO = comportamento baseline identico).
+	var flow := _sanitize_vector(extra_wind)
 	var h := 0.0 if is_nan(dt) else clampf(dt, 0.0, MAX_DT)
 
 	var rho := maxf(_get_float(atmo, "density_kg_m3", REF_DENSITY_KG_M3), 0.0)
@@ -74,23 +93,33 @@ func compute_step(
 	var stalled := rho < RAREFACTION_DENSITY_THRESHOLD
 	var density_factor := clampf(rho / REF_DENSITY_KG_M3, DENSITY_FACTOR_MIN, DENSITY_FACTOR_MAX)
 
-	var fwd := -basis.z
-	fwd = Vector3.FORWARD if fwd.length_squared() < 0.000001 else fwd.normalized()
-	var up := basis.y
-	up = Vector3.UP if up.length_squared() < 0.000001 else up.normalized()
+	var fwd := _axis_or(-basis.z, Vector3.FORWARD)
+	var up := _axis_or(basis.y, Vector3.UP)
+	var right := _axis_or(basis.x, Vector3.RIGHT)
 
-	var wind := Vector3(wind_speed * WIND_DRIFT_SCALE, 0.0, 0.0)
+	var wind := Vector3(wind_speed * WIND_DRIFT_SCALE + flow.x, 0.0, flow.z)
 	var v_air := v - wind
 	var airspeed := v_air.length()
-	var forward_speed := maxf(v_air.dot(fwd), 0.0)
+	var v_fwd := v_air.dot(fwd)
+	var v_up := v_air.dot(up)
+	var v_side := v_air.dot(right)
 
-	# Portanza alare lungo basis.y.
-	var lift := minf(LIFT_COEFF * rho * forward_speed * forward_speed, MAX_LIFT_ACCEL)
+	# Angolo d'attacco: positivo quando il muso sta sopra la traiettoria relativa all'aria.
+	var aoa := 0.0
+	if airspeed > 0.5:
+		aoa = atan2(-v_up, maxf(v_fwd, 0.5))
+	var coeffs := lift_drag_coeffs(aoa)
+	var is_stalled_aoa := (not stalled) and airspeed > 1.0 and (
+		absf(aoa) > STALL_AOA_RAD or (v_fwd < STALL_MIN_FORWARD_SPEED and airspeed > 2.0))
+
+	# Pressione dinamica per unita' di massa.
+	var q_m := 0.5 * rho * airspeed * airspeed * WING_AREA_OVER_MASS
+	var lift := clampf(q_m * coeffs.x, -MAX_LIFT_ACCEL, MAX_LIFT_ACCEL)
 	if stalled:
 		var r := rho / RAREFACTION_DENSITY_THRESHOLD
 		lift *= r * r
 
-	# Spinta del propulsore intubato.
+	# Spinta del propulsore flatpack.
 	var thrust_factor := clampf(rho / THRUST_DENSITY_REF, THRUST_FACTOR_MIN, THRUST_FACTOR_MAX)
 	var thrust := THRUST_MAX_ACCEL * throttle * thrust_factor
 
@@ -108,21 +137,37 @@ func compute_step(
 		"airspeed": airspeed,
 		"density_factor": density_factor,
 		"turbulence": 0.0,
+		"weather_wind": flow,
+		"aoa_deg": rad_to_deg(aoa),
+		"is_stalled_aoa": is_stalled_aoa,
 	}
 	if h <= 0.0:
 		return result
 
-	var aero := up * lift + fwd * thrust
+	# Portanza perpendicolare a v_air (lift_dir . v_air == 0): nessuna energia creata.
+	var lift_dir := right.cross(v_air)
+	lift_dir = lift_dir.normalized() if lift_dir.length_squared() > 0.0001 else up
+	var aero := lift_dir * lift + fwd * thrust
 	if stalled:
 		# Ali e motore non riescono a sostenere la quota: limita il contributo verticale.
 		var max_support := STALL_SUPPORT_RATIO * VENUS_GRAVITY
 		if aero.y > max_support:
 			aero.y = max_support
 
-	var acc := aero + Vector3.UP * (buoyancy - VENUS_GRAVITY)
-	acc -= v_air * (DRAG_COEFF * rho * airspeed + BASE_LINEAR_DRAG)
+	# Resistenza opposta al flusso + smorzamento dello scivolamento laterale (solo dissipativi).
+	var drag_vec := -v_air * BASE_LINEAR_DRAG
+	if airspeed > 0.001:
+		drag_vec -= v_air / airspeed * (q_m * coeffs.y)
+	var side_drag := -right * (v_side * SIDE_DRAG_COEFF * rho * WING_AREA_OVER_MASS * maxf(airspeed, 2.0))
+
+	var acc := aero + drag_vec + side_drag + Vector3.UP * (buoyancy - VENUS_GRAVITY)
 	if balloon_active:
 		acc -= v_air * BALLOON_DRAG
+
+	# Correnti meteo: trascinamento tangenziale dei vortici e spinta convettiva verticale.
+	acc += Vector3(flow.x, 0.0, flow.z) * (FLOW_DRAG_COUPLE * density_factor)
+	if not stalled:
+		acc.y += flow.y * CONVECTIVE_COUPLE * clampf(density_factor, CONVECTIVE_DENSITY_MIN, CONVECTIVE_DENSITY_MAX)
 
 	var turbulence := 0.0
 	if turbulence_enabled:
@@ -138,18 +183,6 @@ func compute_step(
 
 	var new_v := v + acc * h
 
-	# Allineamento aerodinamico: le ali orientano la velocita' relativa all'aria verso il muso.
-	var new_air := new_v - wind
-	var air_speed_new := new_air.length()
-	if air_speed_new > 1.0 and new_air.dot(fwd) > 0.0:
-		var t := clampf(ALIGN_RATE * density_factor * h, 0.0, 1.0)
-		if stalled:
-			t *= rho / RAREFACTION_DENSITY_THRESHOLD
-		var aligned := new_air.lerp(fwd * air_speed_new, t)
-		if aligned.length_squared() > 0.000001:
-			new_air = aligned.normalized() * air_speed_new
-		new_v = new_air + wind
-
 	if stalled:
 		# Garanzia fisica: in rarefazione la velocita' verticale non puo' crescere.
 		new_v.y = minf(new_v.y, v.y - STALL_MIN_SINK_ACCEL * h)
@@ -159,6 +192,21 @@ func compute_step(
 
 	result["velocity"] = _sanitize_vector(new_v)
 	return result
+
+
+## Polare dell'ala: ritorna Vector2(CL, CD) per l'angolo d'attacco dato (radianti).
+## Oltre STALL_AOA_RAD la portanza crolla e la resistenza cresce con una transizione morbida.
+static func lift_drag_coeffs(aoa_rad: float) -> Vector2:
+	var a := 0.0 if (is_nan(aoa_rad) or is_inf(aoa_rad)) else aoa_rad
+	if absf(a) <= STALL_AOA_RAD:
+		var cl := clampf(CL_ZERO + CL_SLOPE * a, -CL_MAX, CL_MAX)
+		return Vector2(cl, CD_ZERO + INDUCED_DRAG_K * cl * cl)
+	var excess := clampf((absf(a) - STALL_AOA_RAD) / STALL_BLEND_RAD, 0.0, 1.0)
+	var s := excess * excess * (3.0 - 2.0 * excess)
+	var cl_edge := clampf(CL_ZERO + CL_SLOPE * signf(a) * STALL_AOA_RAD, -CL_MAX, CL_MAX)
+	var cl_post := 0.55 * sin(2.0 * clampf(a, -PI * 0.5, PI * 0.5))
+	var cl_stall := lerpf(cl_edge, cl_post, s)
+	return Vector2(cl_stall, CD_ZERO + INDUCED_DRAG_K * cl_edge * cl_edge + STALL_DRAG_EXTRA * s)
 
 
 static func compute_buoyancy(alt_km: float, rho: float) -> float:
@@ -173,6 +221,12 @@ static func _sanitize_vector(v: Vector3) -> Vector3:
 	if is_nan(v.x) or is_nan(v.y) or is_nan(v.z) or is_inf(v.x) or is_inf(v.y) or is_inf(v.z):
 		return Vector3.ZERO
 	return v
+
+
+static func _axis_or(axis: Vector3, fallback: Vector3) -> Vector3:
+	if axis.length_squared() < 0.000001:
+		return fallback
+	return axis.normalized()
 
 
 static func _get_float(d: Dictionary, key: String, fallback: float) -> float:

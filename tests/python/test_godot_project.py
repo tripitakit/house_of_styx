@@ -33,6 +33,17 @@ SPEC_SCRIPTS = {
     "src/atmosphere_visuals.gd": ("AtmosphereVisuals", "Node3D"),
     "src/hud_controller.gd": ("HudController", "CanvasLayer"),
     "src/main.gd": (None, "Node3D"),
+    "src/weather_system.gd": ("WeatherSystem", "RefCounted"),
+    "src/procedural_audio.gd": ("ProceduralAudio", "Node"),
+    "src/radar_minimap.gd": ("RadarMinimap", "Control"),
+    "src/pilot_animator.gd": ("PilotAnimator", "RefCounted"),
+    "src/ecosystem_model.gd": ("EcosystemModel", "RefCounted"),
+    "src/floating_organism.gd": ("FloatingOrganism", "Node3D"),
+    "src/flight_effects.gd": ("FlightEffects", "Node3D"),
+    "src/visor_overlay.gd": ("VisorOverlay", "Control"),
+    "src/flight_instruments.gd": ("FlightInstruments", "Control"),
+    "src/pause_menu.gd": ("PauseMenu", "Control"),
+    "src/cockpit_dashboard.gd": ("CockpitDashboard", "Control"),
     "tests/test_runner.gd": (None, "SceneTree"),
 }
 
@@ -40,12 +51,14 @@ REQUIRED_FILES = [
     "project.godot",
     "data/venus_atmosphere.json",
     "shaders/venus_cloud_layer.gdshader",
+    "shaders/visor_effects.gdshader",
     "scenes/main.tscn",
 ] + list(SPEC_SCRIPTS.keys())
 
 INPUT_ACTIONS = [
     "pitch_up", "pitch_down", "roll_left", "roll_right",
     "thrust", "toggle_balloon", "dock_or_launch", "restart",
+    "cycle_target", "pause",
 ]
 
 HABITAT_IDS = {
@@ -74,6 +87,13 @@ def gd_constants(rel):
     for name, value in pattern.findall(read(rel)):
         consts[name] = float(value)
     return consts
+
+
+def func_body(text, name):
+    """Corpo di `func name(` fino alla funzione successiva (commenti inclusi)."""
+    start = text.index("func %s(" % name)
+    nxt = text.find("\nfunc ", start + 1)
+    return text[start: nxt if nxt != -1 else len(text)]
 
 
 def clamp(x, lo, hi):
@@ -161,7 +181,22 @@ class Suit:
         self.c = c
         self.energy = self.oxygen = self.balloon_gas = 100.0
         self.suit_heat = self.acid_wear = 0.0
+        self.balloon_stored_o2 = 0.0
         self.status = "ALIVE"
+
+    def deploy_balloon(self):
+        c = self.c
+        if self.status != "ALIVE" or self.balloon_stored_o2 > 0.0 or self.oxygen < c["BALLOON_MIN_O2"]:
+            return False
+        self.oxygen = clamp(self.oxygen - c["BALLOON_O2_COST"], 0.0, 100.0)
+        self.balloon_stored_o2 = c["BALLOON_O2_COST"]
+        return True
+
+    def retract_balloon(self):
+        returned = self.balloon_stored_o2
+        self.balloon_stored_o2 = 0.0
+        self.oxygen = clamp(self.oxygen + returned, 0.0, 100.0)
+        return returned
 
     def heat_influx(self, temp):
         c = self.c
@@ -194,7 +229,7 @@ class Suit:
         if self.suit_heat > c["OXYGEN_HEAT_THRESHOLD"]:
             rate *= c["OXYGEN_HEAT_MULTIPLIER"]
         self.oxygen = clamp(self.oxygen - rate * dt, 0.0, 100.0)
-        if balloon and self.balloon_gas > 0.0:
+        if balloon and c["BALLOON_GAS_RATE"] > 0.0 and self.balloon_gas > 0.0:
             self.balloon_gas = clamp(self.balloon_gas - c["BALLOON_GAS_RATE"] * dt, 0.0, 100.0)
         self.acid_wear = clamp(self.acid_wear + clamp(atmo["acid_intensity"], 0, 1) * c["ACID_WEAR_RATE"] * dt, 0.0, 100.0)
         if self.suit_heat >= 100.0:
@@ -203,16 +238,27 @@ class Suit:
             self.status = "HYPOXIA"
         return self.status
 
-    def refuel(self, dt, mult=1.0):
+    @staticmethod
+    def profile_rate(profile, key):
+        if key not in profile:
+            return 1.0
+        v = profile[key]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            return 0.0
+        return max(float(v), 0.0)
+
+    def refuel(self, dt, mult=1.0, profile=None):
         if dt <= 0.0:
             return
+        profile = profile or {}
         k = dt * max(mult, 0.0)
         c = self.c
-        self.energy = clamp(self.energy + c["REFUEL_RATE"] * k, 0.0, 100.0)
-        self.oxygen = clamp(self.oxygen + c["REFUEL_RATE"] * k, 0.0, 100.0)
-        self.balloon_gas = clamp(self.balloon_gas + c["REFUEL_RATE"] * k, 0.0, 100.0)
-        self.suit_heat = clamp(self.suit_heat - c["RECOVERY_RATE"] * k, 0.0, 100.0)
-        self.acid_wear = clamp(self.acid_wear - c["RECOVERY_RATE"] * k, 0.0, 100.0)
+        pr = lambda key: Suit.profile_rate(profile, key)
+        self.energy = clamp(self.energy + c["REFUEL_RATE"] * k * pr("energy"), 0.0, 100.0)
+        self.oxygen = clamp(self.oxygen + c["REFUEL_RATE"] * k * pr("oxygen"), 0.0, 100.0)
+        self.balloon_gas = clamp(self.balloon_gas + c["REFUEL_RATE"] * k * pr("balloon_gas"), 0.0, 100.0)
+        self.suit_heat = clamp(self.suit_heat - c["RECOVERY_RATE"] * k * pr("cooling"), 0.0, 100.0)
+        self.acid_wear = clamp(self.acid_wear - c["RECOVERY_RATE"] * k * pr("acid_repair"), 0.0, 100.0)
 
 
 # Vettori minimi (x, y, z) come tuple.
@@ -249,14 +295,34 @@ def pitched_axes(deg):
     return fwd, up
 
 
+def vcross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
 def compute_buoyancy(c, alt, rho):
     rk = clamp(rho, c["BALLOON_DENSITY_MIN"], c["BALLOON_DENSITY_MAX"])
     b = c["VENUS_GRAVITY"] + c["BALLOON_LIFT_GAIN"] * (c["BALLOON_EQUILIBRIUM_ALT_KM"] - alt) * rk
     return clamp(b, 0.0, c["BALLOON_MAX_BUOYANCY"])
 
 
-def physics_step(c, v, pitch_deg, atmo, thrust_in, balloon, dt):
-    """Replica di FlightPhysics.compute_step senza turbolenza."""
+def lift_drag_coeffs(c, aoa):
+    """Replica di FlightPhysics.lift_drag_coeffs: ritorna (CL, CD)."""
+    if aoa != aoa or math.isinf(aoa):
+        aoa = 0.0
+    if abs(aoa) <= c["STALL_AOA_RAD"]:
+        cl = clamp(c["CL_ZERO"] + c["CL_SLOPE"] * aoa, -c["CL_MAX"], c["CL_MAX"])
+        return cl, c["CD_ZERO"] + c["INDUCED_DRAG_K"] * cl * cl
+    excess = clamp((abs(aoa) - c["STALL_AOA_RAD"]) / c["STALL_BLEND_RAD"], 0.0, 1.0)
+    s = excess * excess * (3.0 - 2.0 * excess)
+    sign = 1.0 if aoa > 0.0 else -1.0
+    cl_edge = clamp(c["CL_ZERO"] + c["CL_SLOPE"] * sign * c["STALL_AOA_RAD"], -c["CL_MAX"], c["CL_MAX"])
+    cl_post = 0.55 * math.sin(2.0 * clamp(aoa, -math.pi * 0.5, math.pi * 0.5))
+    cl = cl_edge + (cl_post - cl_edge) * s
+    return cl, c["CD_ZERO"] + c["INDUCED_DRAG_K"] * cl_edge * cl_edge + c["STALL_DRAG_EXTRA"] * s
+
+
+def physics_step(c, v, pitch_deg, atmo, thrust_in, balloon, dt, flow=(0.0, 0.0, 0.0)):
+    """Replica di FlightPhysics.compute_step senza turbolenza (flow = extra_wind)."""
     h = clamp(dt, 0.0, c["MAX_DT"])
     rho = max(atmo["density_kg_m3"], 0.0)
     alt = atmo["alt_km"]
@@ -264,11 +330,17 @@ def physics_step(c, v, pitch_deg, atmo, thrust_in, balloon, dt):
     stalled = rho < c["RAREFACTION_DENSITY_THRESHOLD"]
     dfac = clamp(rho / c["REF_DENSITY_KG_M3"], c["DENSITY_FACTOR_MIN"], c["DENSITY_FACTOR_MAX"])
     fwd, up = pitched_axes(pitch_deg)
-    wind = (atmo["wind_speed_ms"] * c["WIND_DRIFT_SCALE"], 0.0, 0.0)
+    right = (1.0, 0.0, 0.0)
+    wind = (atmo["wind_speed_ms"] * c["WIND_DRIFT_SCALE"] + flow[0], 0.0, flow[2])
     v_air = vsub(v, wind)
     airspeed = vlen(v_air)
-    fs = max(vdot(v_air, fwd), 0.0)
-    lift = min(c["LIFT_COEFF"] * rho * fs * fs, c["MAX_LIFT_ACCEL"])
+    v_fwd, v_up, v_side = vdot(v_air, fwd), vdot(v_air, up), vdot(v_air, right)
+    aoa = math.atan2(-v_up, max(v_fwd, 0.5)) if airspeed > 0.5 else 0.0
+    cl, cd = lift_drag_coeffs(c, aoa)
+    stalled_aoa = (not stalled) and airspeed > 1.0 and (
+        abs(aoa) > c["STALL_AOA_RAD"] or (v_fwd < c["STALL_MIN_FORWARD_SPEED"] and airspeed > 2.0))
+    q_m = 0.5 * rho * airspeed * airspeed * c["WING_AREA_OVER_MASS"]
+    lift = clamp(q_m * cl, -c["MAX_LIFT_ACCEL"], c["MAX_LIFT_ACCEL"])
     if stalled:
         r = rho / c["RAREFACTION_DENSITY_THRESHOLD"]
         lift *= r * r
@@ -276,30 +348,29 @@ def physics_step(c, v, pitch_deg, atmo, thrust_in, balloon, dt):
     thrust = c["THRUST_MAX_ACCEL"] * throttle * tf
     buoy = compute_buoyancy(c, alt, rho) if balloon else 0.0
     res = {"velocity": v, "lift_force": lift, "thrust_force": thrust, "buoyancy_force": buoy,
-           "is_stalled_rarefaction": stalled, "airspeed": airspeed}
+           "is_stalled_rarefaction": stalled, "airspeed": airspeed,
+           "aoa_deg": math.degrees(aoa), "is_stalled_aoa": stalled_aoa}
     if h <= 0.0:
         return res
-    aero = vadd(vmul(up, lift), vmul(fwd, thrust))
+    lift_dir = vcross(right, v_air)
+    lift_dir = vnorm(lift_dir) if vdot(lift_dir, lift_dir) > 0.0001 else up
+    aero = vadd(vmul(lift_dir, lift), vmul(fwd, thrust))
     if stalled:
         ms = c["STALL_SUPPORT_RATIO"] * c["VENUS_GRAVITY"]
         if aero[1] > ms:
             aero = (aero[0], ms, aero[2])
-    acc = vadd(aero, (0.0, buoy - c["VENUS_GRAVITY"], 0.0))
-    acc = vsub(acc, vmul(v_air, c["DRAG_COEFF"] * rho * airspeed + c["BASE_LINEAR_DRAG"]))
+    drag = vmul(v_air, -c["BASE_LINEAR_DRAG"])
+    if airspeed > 0.001:
+        drag = vsub(drag, vmul(v_air, q_m * cd / airspeed))
+    side = vmul(right, -(v_side * c["SIDE_DRAG_COEFF"] * rho * c["WING_AREA_OVER_MASS"] * max(airspeed, 2.0)))
+    acc = vadd(vadd(vadd(aero, drag), side), (0.0, buoy - c["VENUS_GRAVITY"], 0.0))
     if balloon:
         acc = vsub(acc, vmul(v_air, c["BALLOON_DRAG"]))
+    acc = vadd(acc, vmul((flow[0], 0.0, flow[2]), c["FLOW_DRAG_COUPLE"] * dfac))
+    if not stalled:
+        conv = clamp(dfac, c["CONVECTIVE_DENSITY_MIN"], c["CONVECTIVE_DENSITY_MAX"])
+        acc = (acc[0], acc[1] + flow[1] * c["CONVECTIVE_COUPLE"] * conv, acc[2])
     nv = vadd(v, vmul(acc, h))
-    na = vsub(nv, wind)
-    sn = vlen(na)
-    if sn > 1.0 and vdot(na, fwd) > 0.0:
-        t = clamp(c["ALIGN_RATE"] * dfac * h, 0.0, 1.0)
-        if stalled:
-            t *= rho / c["RAREFACTION_DENSITY_THRESHOLD"]
-        target = vmul(fwd, sn)
-        aligned = vadd(na, vmul(vsub(target, na), t))
-        if vlen(aligned) > 1e-6:
-            na = vmul(vnorm(aligned), sn)
-        nv = vadd(na, wind)
     if stalled:
         nv = (nv[0], min(nv[1], v[1] - c["STALL_MIN_SINK_ACCEL"] * h), nv[2])
     if vlen(nv) > c["MAX_SPEED"]:
@@ -369,6 +440,7 @@ def test_main_tscn_nodes():
         "Player": "CharacterBody3D",
         "ChaseCamera": "Camera3D",
         "HUD": "CanvasLayer",
+        "ProceduralAudio": "Node",
     }
     for name, typ in expected.items():
         assert name in names, "nodo %s mancante" % name
@@ -429,6 +501,26 @@ def test_cloud_shader():
     assert text.count("{") == text.count("}")
 
 
+def test_cloud_shader_3d_relief():
+    text = read("shaders/venus_cloud_layer.gdshader")
+    for u in ("relief_height", "billow_scale", "sun_dir", "deck_seed"):
+        assert re.search(r"uniform (float|vec3) %s\b" % u, text), u
+    assert re.search(r"uniform float relief_height = 0\.0;", text), "rilievo spento di default (retrocompatibile)"
+    assert "float cloud_relief(vec2 p)" in text
+    relief = text[text.index("float cloud_relief(vec2 p)"):]
+    relief = relief[:relief.index("\n}") + 2]
+    assert "fbm(p)" in relief and "pow(1.0 - abs(2.0 * fbm(p * 1.65 + 7.3) - 1.0), 1.4)" in relief
+    vertex = text[text.index("void vertex()"):text.index("void fragment()")]
+    assert "VERTEX.y +=" in vertex and "relief_height" in vertex
+    assert "crest_factor =" in vertex and "slope_light =" in vertex and "sun_dir.xz" in vertex
+    assert "world_pos =" in vertex
+    frag = text[text.index("void fragment()"):]
+    assert "crest_factor" in frag and "slope_light" in frag and "shadow_color" in frag
+    assert "far_fade" in frag and "close_fade" in frag
+    assert "varying float crest_factor;" in text and "varying float slope_light;" in text
+    assert "sampler2D" not in text and "texture(" not in text, "nuvole 100% procedurali"
+
+
 def test_spec_constants(atmo_c, phys_c):
     assert atmo_c["ALTITUDE_MIN_KM"] == 40.0
     assert atmo_c["ALTITUDE_MAX_KM"] == 70.0
@@ -443,7 +535,7 @@ def test_spec_constants(atmo_c, phys_c):
 
 
 def test_suit_status_enum():
-    assert re.search(r"enum\s+Status\s*\{\s*ALIVE\s*,\s*OVERHEAT\s*,\s*HYPOXIA\s*\}", read("src/suit_systems.gd"))
+    assert re.search(r"enum\s+Status\s*\{\s*ALIVE\s*,\s*OVERHEAT\s*,\s*HYPOXIA\s*,\s*IMPACT\s*\}", read("src/suit_systems.gd"))
 
 
 def test_player_states_and_signals():
@@ -561,19 +653,19 @@ def test_overheat_at_42km(data, atmo_c, suit_c):
     atmo = a.sample(42.0)
     assert atmo["temp_c"] == pytest.approx(129.8, abs=1.0)
     suit = Suit(suit_c)
-    t = run_suit(suit, atmo, 25.0)
+    t = run_suit(suit, atmo, 60.0)
     assert suit.status == "OVERHEAT"
     assert suit.suit_heat == 100.0
-    assert t <= 25.0
+    assert 18.0 <= t <= 26.0, "a 42 km morte in ~18-26 s (t=%.1f)" % t
     assert suit.energy > 0.0, "deve morire anche con raffreddamento attivo"
 
 
-def test_overheat_just_below_44km_10_to_18s(data, atmo_c, suit_c):
+def test_overheat_43_5km_32_to_50s(data, atmo_c, suit_c):
     a = Atmosphere(data, atmo_c)
     suit = Suit(suit_c)
-    t = run_suit(suit, a.sample(43.5), 60.0)
+    t = run_suit(suit, a.sample(43.5), 120.0)
     assert suit.status == "OVERHEAT"
-    assert 6.0 <= t <= 25.0
+    assert 32.0 <= t <= 50.0, "a 43.5 km morte in ~32-50 s (t=%.1f)" % t
 
 
 def test_active_cooling_compensates_up_to_about_107c(suit_c):
@@ -638,7 +730,7 @@ def test_balloon_lifts_from_45km(data, atmo_c, phys_c, suit_c):
     assert r["velocity"][1] > 0.0
     suit = Suit(suit_c)
     suit.step(1.0, atmo, 0.0, True, False)
-    assert suit.balloon_gas < 100.0
+    assert suit.balloon_gas == 100.0, "pallone a circuito chiuso: nessuna perdita"
 
 
 def test_balloon_neutral_above_54km(data, atmo_c, phys_c):
@@ -663,12 +755,49 @@ def test_balloon_rescue_climb_out_of_deeps(data, atmo_c, phys_c):
     assert a.to_alt(y) > 46.5
 
 
-def test_balloon_auto_off_when_empty(suit_c):
+def test_balloon_closed_loop_constants(suit_c):
+    assert suit_c["BALLOON_GAS_RATE"] == 0.0
+    assert suit_c["BALLOON_O2_COST"] == 15.0 and suit_c["BALLOON_MIN_O2"] == 16.0
+    text = read("src/suit_systems.gd")
+    assert "var balloon_stored_o2: float = 0.0" in text
+    assert "balloon_stored_o2 = 0.0" in func_body(text, "reset")
+    assert "func deploy_balloon() -> bool" in text and "func retract_balloon() -> float" in text
+    can = func_body(text, "can_deploy_balloon")
+    assert "balloon_stored_o2 > 0.0" in can and "BALLOON_MIN_O2" in can
+
+
+def test_balloon_closed_loop_o2(suit_c):
+    """30 s di pallone aperto: gas e O2 nel pallone invariati; al ritiro O2 restituito."""
+    calm = {"temp_c": 20.0, "acid_intensity": 0.0}
     suit = Suit(suit_c)
-    suit.balloon_gas = 1.0
-    suit.step(1.0, {"temp_c": 20.0, "acid_intensity": 0.0}, 0.0, True, False)
-    assert suit.balloon_gas == 0.0
-    assert suit.balloon_gas <= suit_c["BALLOON_MIN_GAS"]
+    assert suit.deploy_balloon()
+    assert suit.oxygen == 85.0 and suit.balloon_stored_o2 == 15.0
+    assert not suit.deploy_balloon()
+    before = suit.oxygen
+    run_suit(suit, calm, 30.0, balloon=True)
+    assert suit.balloon_gas == 100.0 and suit.balloon_stored_o2 == 15.0
+    breathed = before - suit.oxygen
+    assert breathed == pytest.approx(suit_c["OXYGEN_RATE"] * 30.0, abs=0.05)
+    mid = suit.oxygen
+    assert suit.retract_balloon() == 15.0
+    assert suit.oxygen == pytest.approx(mid + 15.0) and suit.balloon_stored_o2 == 0.0
+    low = Suit(suit_c)
+    low.oxygen = 15.9
+    assert not low.deploy_balloon() and low.oxygen == 15.9
+    low.oxygen = 16.0
+    assert low.deploy_balloon() and low.oxygen == pytest.approx(1.0)
+
+
+def test_player_balloon_wiring():
+    text = read("src/player_controller.gd")
+    toggle = func_body(text, "_toggle_balloon")
+    assert "suit.retract_balloon()" in toggle and "suit.deploy_balloon()" in toggle
+    assert "O2 recuperato" in toggle and "O2 trasferito" in toggle and "O2 insufficiente" in toggle
+    dock = func_body(text, "dock_at")
+    assert "suit.retract_balloon()" in dock
+    assert dock.index("suit.retract_balloon()") < dock.index("balloon_active = false")
+    assert "balloon_gas <= 0.0" not in func_body(text, "_process_flying"), "niente ritiro automatico"
+    assert '"balloon_stored_o2": suit.balloon_stored_o2' in text
 
 
 # --------------------------------------------------------------------------------
@@ -680,16 +809,36 @@ def test_resources_drain_in_flight(data, atmo_c, suit_c):
     suit = Suit(suit_c)
     suit.step(1.0, a.sample(55.0), 1.0, False, False)
     assert suit.energy < 100.0 and suit.oxygen < 100.0
-    assert 100.0 - suit.oxygen == pytest.approx(0.45)
+    assert 100.0 - suit.oxygen == pytest.approx(0.15)
 
 
 def test_hypoxia(data, atmo_c, suit_c):
     a = Atmosphere(data, atmo_c)
     suit = Suit(suit_c)
-    t = run_suit(suit, a.sample(55.0), 400.0, dt=0.1)
+    t = run_suit(suit, a.sample(55.0), 900.0, dt=0.1)
     assert suit.status == "HYPOXIA"
     assert suit.oxygen == 0.0
-    assert t == pytest.approx(100.0 / 0.45, rel=0.02)
+    assert t == pytest.approx(100.0 / 0.15, rel=0.02)
+    assert t > 600.0, "autonomia O2 > 10 minuti"
+
+
+def test_relaxed_balance_constants(suit_c):
+    expect = {"HEAT_GAIN_PER_C": 0.14, "LETHAL_HEAT_BASE": 0.45, "LETHAL_HEAT_GAIN_PER_C": 0.08,
+              "PASSIVE_COOLING": 0.7, "ACTIVE_COOLING_MAX": 3.1, "IDLE_ENERGY_RATE": 0.02,
+              "THRUST_ENERGY_RATE": 0.24, "COOLING_ENERGY_RATE": 0.14, "OXYGEN_RATE": 0.15,
+              "OXYGEN_HEAT_MULTIPLIER": 1.25, "HEAT_THRESHOLD_C": 80.0, "LETHAL_TEMP_C": 117.0}
+    for k, v in expect.items():
+        assert suit_c[k] == v, k
+
+
+def test_energy_autonomy_full_thrust(data, atmo_c, suit_c):
+    a = Atmosphere(data, atmo_c)
+    suit = Suit(suit_c)
+    t = 0.0
+    while suit.energy > 0.0 and t < 1000.0:
+        suit.step(0.5, a.sample(55.0), 1.0, False, False)
+        t += 0.5
+    assert t > 350.0, "autonomia energia a spinta piena %.0f s" % t
 
 
 def test_refuel_restores_everything(suit_c):
@@ -743,20 +892,26 @@ def test_wind_drift_positive_x(data, atmo_c, phys_c):
     assert 3.0 < v[0] <= 90.0 * phys_c["WIND_DRIFT_SCALE"] + 0.5
 
 
-def test_all_habitats_reachable(data, atmo_c, phys_c):
-    """Il pilota puo' salire da 52 km fino all'habitat piu' alto (61.5 km)."""
+@pytest.mark.parametrize("pitch", [10.0, 12.0, 14.0])
+def test_all_habitats_reachable(data, atmo_c, phys_c, pitch):
+    """Con cabrata dolce e motore al massimo il pilota sale da 52 km fino a 61.5 km."""
     a = Atmosphere(data, atmo_c)
     y = a.to_world_y(52.0)
-    v = (0.0, 0.0, -24.0)
+    v = (0.0, 0.0, -30.0)
     dt = 1.0 / 60.0
     reached = False
-    for _ in range(int(60.0 / dt)):
-        v = physics_step(phys_c, v, 15.0, a.sample(a.to_alt(y)), 1.0, False, dt)["velocity"]
+    vys = []
+    for _ in range(int(180.0 / dt)):
+        v = physics_step(phys_c, v, pitch, a.sample(a.to_alt(y)), 1.0, False, dt)["velocity"]
         y += v[1] * dt
+        vys.append(v[1])
         if a.to_alt(y) >= 61.5:
             reached = True
             break
     assert reached
+    assert len(vys) * dt < 60.0, "Causapscal-des-Vents entro 60 s"
+    assert max(vys) < 12.0, "salita da razzo"
+    assert vys[-1] < max(vys) - 0.5, "il rateo deve calare salendo verso 61.5 km"
 
 
 # --------------------------------------------------------------------------------
@@ -782,10 +937,12 @@ def test_hud_no_negative_position_on_anchored_controls():
 def test_hud_anchored_controls_use_offsets():
     text = read("src/hud_controller.gd")
     expected = {
-        "bars_panel": ("PRESET_TOP_RIGHT", -306.0, 16.0, -16.0, 206.0),
+        "cockpit_dashboard": ("PRESET_TOP_RIGHT", -336.0, 16.0, -16.0, 500.0),
+        "radar_minimap": ("PRESET_BOTTOM_RIGHT", -196.0, -196.0, -16.0, -16.0),
         "_compass_label": ("PRESET_CENTER_TOP", -260.0, 12.0, 260.0, 42.0),
-        "_alarm_label": ("PRESET_CENTER_TOP", None, None, None, None),
-        "_message_label": ("PRESET_CENTER_BOTTOM", None, None, None, None),
+        "_target_label": ("PRESET_CENTER_TOP", -260.0, 44.0, 260.0, 66.0),
+        "_alarm_label": ("PRESET_CENTER_TOP", -300.0, 72.0, 300.0, 240.0),
+        "_message_label": ("PRESET_CENTER_BOTTOM", -300.0, -120.0, 300.0, -80.0),
         "_hint_label": ("PRESET_BOTTOM_LEFT", 16.0, -52.0, 900.0, -12.0),
     }
     for name, (preset, l, t, r, btm) in expected.items():
@@ -806,6 +963,7 @@ def anchored_rect(preset, offsets, vp):
         "PRESET_CENTER_TOP": (0.5, 0.0, 0.5, 0.0),
         "PRESET_CENTER_BOTTOM": (0.5, 1.0, 0.5, 1.0),
         "PRESET_BOTTOM_LEFT": (0.0, 1.0, 0.0, 1.0),
+        "PRESET_BOTTOM_RIGHT": (1.0, 1.0, 1.0, 1.0),
     }[preset]
     l, t, r, b = offsets
     return (anchors[0] * vp[0] + l, anchors[1] * vp[1] + t, anchors[2] * vp[0] + r, anchors[3] * vp[1] + b)
@@ -821,7 +979,7 @@ def test_hud_controls_inside_viewport(vp):
         assert 0.0 <= x0 < x1 <= vp[0] and 0.0 <= y0 < y1 <= vp[1], "%s fuori schermo: %s" % (name, (x0, y0, x1, y1))
 
 
-def marker_center(screen, vp, size=(260.0, 40.0), margin=10.0):
+def marker_center(screen, vp, size=(180.0, 30.0), margin=10.0):
     hx, hy = size[0] / 2.0, size[1] / 2.0
     min_x, min_y = hx + margin, hy + margin
     max_x, max_y = max(vp[0] - hx - margin, min_x), max(vp[1] - hy - margin, min_y)
@@ -830,7 +988,7 @@ def marker_center(screen, vp, size=(260.0, 40.0), margin=10.0):
 
 def test_marker_clamp_matches_source():
     text = read("src/hud_controller.gd")
-    assert re.search(r"const MARKER_SIZE: Vector2 = Vector2\(260\.0, 40\.0\)", text)
+    assert re.search(r"const MARKER_SIZE: Vector2 = Vector2\(180\.0, 30\.0\)", text)
     assert "static func clamp_marker_center" in text
     assert "marker.position = clamp_marker_center(" in text
 
@@ -839,8 +997,8 @@ def test_marker_clamp_matches_source():
 def test_marker_label_fully_visible(screen):
     vp = (1600.0, 900.0)
     cx, cy = marker_center(screen, vp)
-    assert cx - 130.0 >= 0.0 and cx + 130.0 <= vp[0]
-    assert cy - 20.0 >= 0.0 and cy + 20.0 <= vp[1]
+    assert cx - 90.0 >= 0.0 and cx + 90.0 <= vp[0]
+    assert cy - 15.0 >= 0.0 and cy + 15.0 <= vp[1]
 
 
 def test_camera_heading_not_accumulated():
@@ -875,7 +1033,2208 @@ def test_camera_vertical_pitch_no_convergence(fwd):
 
 
 # --------------------------------------------------------------------------------
-# 9. Godot headless (solo se il binario e' disponibile)
+# 9. Estensione: meteo, correnti, audio procedurale, radar, restyling steampunk
+# --------------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def weather_c():
+    return gd_constants("src/weather_system.gd")
+
+
+def weather_cells(data):
+    return [dict(c, pos_xz=tuple(c["pos_xz"])) for c in data["weather_cells"]]
+
+
+def cell_center(c, atmo_c):
+    return (c["pos_xz"][0], (c["alt_km"] - atmo_c["ALTITUDE_MIN_KM"]) * atmo_c["WORLD_Y_PER_KM"], c["pos_xz"][1])
+
+
+def deep_storm(wc, alt):
+    span = wc["DEEP_LIGHTNING_MAX_ALT_KM"] - wc["DEEP_STORM_FLOOR_ALT_KM"]
+    return wc["DEEP_STORM_BASE"] * clamp((wc["DEEP_LIGHTNING_MAX_ALT_KM"] - alt) / span, 0.0, 1.0)
+
+
+def sample_flow(wc, cells, pos, alt, t=0.0):
+    """Replica di WeatherSystem.sample_flow."""
+    vertical = 0.0
+    sx = sz = 0.0
+    storm = deep_storm(wc, alt)
+    in_vortex = in_storm = False
+    kind = ""
+    best = 0.0
+    for i, c in enumerate(cells):
+        dx, dz2 = pos[0] - c["pos_xz"][0], pos[2] - c["pos_xz"][1]
+        r = math.hypot(dx, dz2)
+        half = c["height_km"] * 0.5
+        dz = abs(alt - c["alt_km"])
+        if r >= c["radius_m"] or dz >= half:
+            continue
+        rr = clamp(r / c["radius_m"], 0.0, 1.0)
+        wr = math.cos(math.pi * 0.5 * rr) ** 2
+        wv = math.cos(math.pi * 0.5 * dz / half) ** 2
+        pulse = 1.0 + wc["PULSE_AMPLITUDE"] * math.sin(t * wc["PULSE_SPEED"] + i * 1.7)
+        vertical += c["vertical_ms"] * wr * wv * pulse
+        if r > 0.0001:
+            mag = c["swirl_ms"] * math.sin(math.pi * rr) * wv
+            sx += -dz2 / r * mag
+            sz += dx / r * mag
+        weight = wr * wv
+        if c["kind"] == "storm_vortex":
+            in_vortex = in_storm = True
+            storm = max(storm, clamp(0.45 + 0.55 * weight + c["lightning_rate"] * 0.3, 0.0, 1.0))
+        elif c["lightning_rate"] > 0.3:
+            in_storm = True
+        if weight > best or not kind:
+            best = weight
+            kind = c["kind"]
+    vertical = clamp(vertical, -wc["MAX_VERTICAL_FLOW_MS"], wc["MAX_VERTICAL_FLOW_MS"])
+    sl = math.hypot(sx, sz)
+    if sl > wc["MAX_SWIRL_MS"]:
+        sx, sz = sx / sl * wc["MAX_SWIRL_MS"], sz / sl * wc["MAX_SWIRL_MS"]
+        sl = wc["MAX_SWIRL_MS"]
+    storm = clamp(storm, 0.0, 1.0)
+    return {"wind_delta": (sx, vertical, sz), "updraft_ms": vertical, "swirl_ms": sl,
+            "storm_intensity": storm, "in_storm": in_storm or storm >= 0.5, "in_vortex": in_vortex,
+            "active_cell_kind": kind}
+
+
+def lightning_rate(wc, cells, pos, alt, storm):
+    rate = wc["BASE_LIGHTNING_RATE"] * storm
+    for c in cells:
+        if c["lightning_rate"] <= 0.0:
+            continue
+        reach = c["radius_m"] * wc["LIGHTNING_REACH_FACTOR"]
+        dist = math.hypot(pos[0] - c["pos_xz"][0], pos[2] - c["pos_xz"][1])
+        dz = abs(alt - c["alt_km"])
+        if dist < reach and dz < c["height_km"]:
+            rate += c["lightning_rate"] * wc["LIGHTNING_CELL_RATE_SCALE"] * (1.0 - dist / reach) * (1.0 - dz / c["height_km"])
+    if alt > wc["CALM_ALT_KM"] and storm <= 0.0:
+        return 0.0
+    return rate
+
+
+def strike_threshold(wc, i):
+    """Replica di WeatherSystem.strike_threshold."""
+    n = float(max(i, 0))
+    u = (n * 0.61803398875 + 0.5 * (0.5 + 0.5 * math.sin(n * 2.17 + 0.7))) % 1.0
+    return wc["STRIKE_THRESHOLD_MIN"] + wc["STRIKE_THRESHOLD_SPAN"] * u
+
+
+def strike_times(wc, cells, pos, alt, seconds, dt=1.0 / 60.0):
+    accum, times, t = 0.5, [], 0.0
+    for _ in range(int(seconds / dt)):
+        t += dt
+        storm = sample_flow(wc, cells, pos, alt, t)["storm_intensity"]
+        rate = lightning_rate(wc, cells, pos, alt, storm)
+        if rate > 0.0:
+            accum += rate * dt
+        th = strike_threshold(wc, len(times))
+        if accum >= th:
+            accum = (accum - th) % th
+            times.append(t)
+    return times
+
+
+def count_strikes(wc, cells, pos, alt, seconds, dt=1.0 / 60.0):
+    return len(strike_times(wc, cells, pos, alt, seconds, dt))
+
+
+def test_weather_cells_schema(data):
+    cells = data["weather_cells"]
+    assert len(cells) >= 5
+    keys = {"id", "kind", "pos_xz", "alt_km", "radius_m", "height_km", "vertical_ms", "swirl_ms", "lightning_rate"}
+    for c in cells:
+        assert keys <= set(c), "campi mancanti in %s" % c.get("id")
+        assert c["kind"] in ("storm_vortex", "updraft", "downdraft")
+        assert len(c["pos_xz"]) == 2 and c["radius_m"] > 0 and c["height_km"] > 0
+    storms = [c for c in cells if c["kind"] == "storm_vortex"]
+    ups = [c for c in cells if c["kind"] == "updraft"]
+    downs = [c for c in cells if c["kind"] == "downdraft"]
+    assert len(storms) >= 2 and len(ups) >= 2 and len(downs) >= 1
+    for c in storms:
+        assert 45.0 <= c["alt_km"] <= 48.5 and c["swirl_ms"] >= 10.0 and c["lightning_rate"] > 0.3
+    assert any(c["vertical_ms"] > 0 for c in storms) and any(c["vertical_ms"] < 0 for c in storms)
+    for c in ups:
+        assert 48.0 <= c["alt_km"] <= 55.0 and c["vertical_ms"] >= 8.0
+    for c in downs:
+        assert 47.0 <= c["alt_km"] <= 51.0 and c["vertical_ms"] <= -8.0
+    # Le sezioni esistenti restano intatte.
+    assert len(data["layers"]) == 7 and len(data["habitats"]) == 4 and "constants" in data
+
+
+def test_weather_cells_do_not_swallow_habitat_pads(data):
+    for c in data["weather_cells"]:
+        for h in data["habitats"]:
+            d = math.hypot(c["pos_xz"][0] - h["pos_xz"][0], c["pos_xz"][1] - h["pos_xz"][1])
+            inside_alt = abs(h["alt_km"] - c["alt_km"]) < c["height_km"] * 0.5
+            assert not (inside_alt and d < c["radius_m"] + 20.0), "%s copre il pad di %s" % (c["id"], h["id"])
+
+
+def test_weather_spec_constants(weather_c, phys_c):
+    assert weather_c["MAX_VERTICAL_FLOW_MS"] == 18.0
+    assert weather_c["MAX_SWIRL_MS"] == 22.0
+    assert weather_c["DEEP_LIGHTNING_MAX_ALT_KM"] == 53.0
+    assert weather_c["FLASH_DECAY_RATE"] == 3.2
+    assert phys_c["CONVECTIVE_COUPLE"] == 0.75
+
+
+def test_weather_default_cells_match_json(data):
+    text = read("src/weather_system.gd")
+    for c in data["weather_cells"]:
+        assert '"id": "%s"' % c["id"] in text, "DEFAULT_CELLS non allineate al JSON (%s)" % c["id"]
+
+
+def test_flow_updraft_downdraft_vortex(data, atmo_c, weather_c):
+    cells = weather_cells(data)
+    by_kind = {}
+    for c in cells:
+        by_kind.setdefault(c["kind"], []).append(c)
+    for c in by_kind["updraft"]:
+        f = sample_flow(weather_c, cells, cell_center(c, atmo_c), c["alt_km"])
+        assert f["updraft_ms"] > 5.0 and f["active_cell_kind"] == "updraft"
+    for c in by_kind["downdraft"]:
+        f = sample_flow(weather_c, cells, cell_center(c, atmo_c), c["alt_km"])
+        assert f["updraft_ms"] < -5.0
+    for c in by_kind["storm_vortex"]:
+        cx, cy, cz = cell_center(c, atmo_c)
+        f = sample_flow(weather_c, cells, (cx + c["radius_m"] * 0.5, cy, cz), c["alt_km"])
+        assert f["swirl_ms"] > 5.0 and f["in_vortex"] and f["in_storm"]
+        eye = sample_flow(weather_c, cells, (cx, cy, cz), c["alt_km"])
+        assert all(not math.isnan(x) for x in eye["wind_delta"])
+        assert eye["swirl_ms"] == 0.0
+
+
+def test_flow_zero_outside_cells(data, weather_c):
+    f = sample_flow(weather_c, weather_cells(data), (5000.0, 1000.0, 5000.0), 65.0)
+    assert f["wind_delta"] == (0.0, 0.0, 0.0) and not f["in_storm"] and f["active_cell_kind"] == ""
+
+
+def test_lightning_deeps_vs_calm(data, atmo_c, weather_c):
+    cells = weather_cells(data)
+    vortex = next(c for c in cells if c["id"] == "styx_maelstrom")
+    cx, cy, cz = cell_center(vortex, atmo_c)
+    times = strike_times(weather_c, cells, (cx + 40.0, cy, cz), 46.0, 90.0)
+    assert 4 <= len(times) <= 18, "fulmini in 90 s: %d" % len(times)
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    assert max(gaps) - min(gaps) > 1.5, "intervalli irregolari: %s" % gaps
+    assert count_strikes(weather_c, cells, (0.0, 1000.0, -100.0), 65.0, 60.0) == 0
+    assert deep_storm(weather_c, 60.0) == 0.0 and deep_storm(weather_c, 45.0) > 0.4
+
+
+def test_weather_lightning_guards_in_source():
+    text = read("src/weather_system.gd")
+    body = func_body(text, "step_lightning")
+    assert "is_nan(dt)" in body and "dt <= 0.0" in body
+    assert "DEFAULT_CELLS" in text and "randf" not in text and "randi" not in text, "fulmini non deterministici"
+
+
+def test_extra_wind_zero_is_baseline(data, atmo_c, phys_c):
+    a = Atmosphere(data, atmo_c)
+    for alt in (46.0, 52.0, 60.0, 66.0):
+        r0 = physics_step(phys_c, (3.0, -1.0, -30.0), 10.0, a.sample(alt), 0.7, False, 0.05)
+        r1 = physics_step(phys_c, (3.0, -1.0, -30.0), 10.0, a.sample(alt), 0.7, False, 0.05, (0.0, 0.0, 0.0))
+        assert r0["velocity"] == r1["velocity"]
+    sig = re.search(r"func compute_step\((.*?)\)\s*->", read("src/flight_physics.gd"), re.S).group(1)
+    assert re.search(r"extra_wind: Vector3 = Vector3\.ZERO\s*$", sig.strip()), "extra_wind deve essere l'ultimo parametro opzionale"
+
+
+def test_extra_wind_updraft_downdraft(data, atmo_c, phys_c):
+    a = Atmosphere(data, atmo_c)
+    atmo = a.sample(50.0)
+    out = {}
+    for label, flow in (("none", (0.0, 0.0, 0.0)), ("up", (0.0, 10.0, 0.0)), ("down", (0.0, -10.0, 0.0))):
+        v = (0.0, 0.0, -30.0)
+        for _ in range(30):
+            v = physics_step(phys_c, v, 0.0, atmo, 0.5, False, 1.0 / 30.0, flow)["velocity"]
+        out[label] = v[1]
+    assert out["up"] > out["none"] + 3.0
+    assert out["down"] < out["none"] - 3.0
+
+
+def test_extra_wind_keeps_rarefaction_stall(data, atmo_c, phys_c):
+    a = Atmosphere(data, atmo_c)
+    v = (0.0, 0.0, -50.0)
+    for _ in range(60):
+        r = physics_step(phys_c, v, 35.0, a.sample(66.0), 1.0, False, 1.0 / 60.0, (0.0, 15.0, 0.0))
+        assert r["is_stalled_rarefaction"] and r["velocity"][1] < v[1]
+        v = r["velocity"]
+
+
+def test_procedural_audio_source():
+    text = read("src/procedural_audio.gd")
+    c = gd_constants("src/procedural_audio.gd")
+    assert c["MIX_RATE"] == 22050.0 and c["BUFFER_LENGTH_S"] == 0.12
+    assert c["ENGINE_FREQ_MIN"] == 180.0 and c["ENGINE_FREQ_MAX"] == 420.0
+    assert c["ENGINE_MAX_AMP"] <= 0.16 and c["ENGINE_SMOOTH_RATE"] == 5.5
+    assert c["ALARM_FREQ_MIN"] == 440.0 and c["ALARM_FREQ_MAX"] == 560.0
+    assert c["ALARM_PULSE_HZ"] == 1.2 and c["ALARM_DUTY"] == 0.28 and c["ALARM_MAX_AMP"] <= 0.10
+    assert c["THUNDER_FREQ_MIN"] == 24.0 and c["THUNDER_FREQ_MAX"] == 58.0
+    assert c["THUNDER_DISTANCE_REF_M"] == 250.0
+    assert "AudioStreamGenerator.new()" in text
+    for sig in ("func update_from_telemetry(data: Dictionary) -> void",
+                "func trigger_thunder(intensity: float = 1.0, distance_m: float = 120.0) -> void",
+                "func synthesize_buffer(frame_count: int"):
+        assert sig in text
+    proc = func_body(text, "_process")
+    assert "playback == null" in proc and "get_frames_available()" in proc and "frames <= 0" in proc
+    assert "clampf(v, -1.0, 1.0)" in text and "is_nan(v)" in text
+    assert re.search(r"(?m)^var enabled: bool = true", text) and re.search(r"(?m)^var master_volume: float = 0\.35", text)
+
+
+def test_thunder_attenuation():
+    att = lambda i, d: i / (1.0 + max(d, 0.0) / 250.0)
+    assert att(1.0, 0.0) == 1.0 and att(1.0, 250.0) == 0.5 and att(0.8, 750.0) == pytest.approx(0.2)
+    assert "intensity / (1.0 + maxf(distance_m, 0.0) / THUNDER_DISTANCE_REF_M)" in read("src/procedural_audio.gd")
+
+
+def test_no_audio_or_binary_files_added():
+    exts = {".wav", ".ogg", ".mp3", ".flac", ".opus"}
+    for p in PROJECT.rglob("*"):
+        if ".godot" in p.parts:
+            continue
+        assert p.suffix.lower() not in exts, p
+
+
+def radar_project(player_xz, heading_deg, target_xz, range_m=800.0, radius_px=78.0):
+    dx, dz = target_xz[0] - player_xz[0], target_xz[1] - player_xz[1]
+    dist = math.hypot(dx, dz)
+    if range_m <= 0.0 or radius_px <= 0.0:
+        return (0.0, 0.0), False, dist
+    h = math.radians(heading_deg)
+    fwd = (math.sin(h), -math.cos(h))
+    right = (math.cos(h), math.sin(h))
+    k = radius_px / range_m
+    off = ((dx * right[0] + dz * right[1]) * k, -(dx * fwd[0] + dz * fwd[1]) * k)
+    clamped = dist > range_m
+    if clamped:
+        n = math.hypot(*off)
+        off = (off[0] / n * radius_px, off[1] / n * radius_px)
+    return off, clamped, dist
+
+
+def test_radar_constants_and_place():
+    c = gd_constants("src/radar_minimap.gd")
+    assert c["RADAR_RANGE_M"] == 800.0 and c["RADAR_RADIUS_PX"] == 78.0
+    assert "const RADAR_SIZE: Vector2 = Vector2(180.0, 180.0)" in read("src/radar_minimap.gd")
+    hud = read("src/hud_controller.gd")
+    assert "_place(radar_minimap, Control.PRESET_BOTTOM_RIGHT, -196.0, -196.0, -16.0, -16.0)" in hud
+    assert 'radar_minimap.name = "RadarMinimap"' in hud
+
+
+def test_radar_projection_heading_up():
+    off, clamped, _ = radar_project((0.0, 0.0), 0.0, (0.0, -400.0))
+    assert off == pytest.approx((0.0, -39.0)) and not clamped
+    off, _, _ = radar_project((0.0, 0.0), 0.0, (300.0, 0.0))
+    assert off[0] > 0.0 and abs(off[1]) < 1e-9
+    off, clamped, dist = radar_project((0.0, 0.0), 0.0, (0.0, 2000.0))
+    assert clamped and math.hypot(*off) == pytest.approx(78.0) and dist == 2000.0
+    off, _, _ = radar_project((100.0, 50.0), 90.0, (500.0, 50.0))
+    assert off[1] < 0.0 and abs(off[0]) < 1e-9
+    text = read("src/radar_minimap.gd")
+    assert "var fwd := Vector2(sin(h), -cos(h))" in text and "var right := Vector2(cos(h), sin(h))" in text
+
+
+@pytest.mark.parametrize("vp", [(1280.0, 720.0), (1600.0, 900.0), (1920.0, 1080.0)])
+def test_radar_inside_viewport(vp):
+    x0, y0, x1, y1 = anchored_rect("PRESET_BOTTOM_RIGHT", (-196.0, -196.0, -16.0, -16.0), vp)
+    assert 0.0 <= x0 < x1 <= vp[0] and 0.0 <= y0 < y1 <= vp[1]
+    assert x1 - x0 >= 180.0 and y1 - y0 >= 180.0
+
+
+def test_hud_weather_alarms():
+    text = read("src/hud_controller.gd")
+    for alarm in ("TEMPESTA ELETTRICA", "VORTICE", "CORRENTE ASCENSIONALE", "CORRENTE DISCENSIONALE"):
+        assert alarm in text
+
+
+def test_player_weather_integration():
+    text = read("src/player_controller.gd")
+    assert "signal lightning_struck(intensity: float, distance_m: float)" in text
+    assert re.search(r"func setup\(model: AtmosphereModelScript, weather_system: WeatherSystemScript = null\) -> void", text)
+    assert "physics.compute_step(velocity, global_transform.basis, last_atmo, thrust_ratio, balloon_active, delta, extra_wind)" in text
+    for key in ("updraft_ms", "swirl_ms", "storm_intensity", "in_storm", "in_vortex", "flash_intensity"):
+        assert '"%s":' % key in text
+
+
+def test_main_wires_weather_audio():
+    text = read("src/main.gd")
+    for needle in ("WeatherSystemScript.new()", '"setup", atmosphere, weather', '"lightning_struck"',
+                   '"trigger_lightning"', '"trigger_thunder"', '"setup_weather"', "weather.cells",
+                   '"update_from_telemetry", data'):
+        assert needle in text, needle
+
+
+def test_visuals_lightning_and_cells():
+    text = read("src/atmosphere_visuals.gd")
+    assert "func trigger_lightning(strike_pos: Vector3, strike_end: Vector3, intensity: float = 1.0) -> void" in text
+    assert "OmniLight3D.new()" in text and "func setup_weather(cells: Array) -> void" in text
+    assert "emission_enabled = true" in text
+
+
+def test_steampunk_pilot_source():
+    text = read("src/player_controller.gd")
+    m = re.search(r"const FLATPACK_SIZE: Vector3 = Vector3\(([-0-9.]+), ([-0-9.]+), ([-0-9.]+)\)", text)
+    assert m
+    w, h, l = (float(x) for x in m.groups())
+    assert h <= 0.28 and w >= 0.7 and l >= 0.85
+    assert 'engine.name = "FlatpackEngine"' in text and 'visor.name = "SilverVisor"' in text
+    metallic = float(re.search(r"_visor_material\.metallic = ([0-9.]+)", text).group(1))
+    roughness = float(re.search(r"_visor_material\.roughness = ([0-9.]+)", text).group(1))
+    assert metallic >= 0.9 and roughness <= 0.12
+    assert "const VISOR_SILVER: Color = Color(0.86, 0.90, 0.95)" in text
+    wing = func_body(text, "_build_wing")
+    segs = re.search(r"var segments := \[(.*?)\n\t\]", wing, re.S).group(1)
+    assert segs.count("[") >= 3, "almeno 3 sezioni alari"
+    assert "_brass_mat()" in wing and "Primaries" in wing and "PrismMesh" in wing
+    assert float(re.search(r"func _brass_mat\(\).*?_mat\(BRASS_COLOR, [0-9.]+, ([0-9.]+)\)", text, re.S).group(1)) >= 0.6
+
+
+def test_steampunk_habitat_source():
+    text = read("src/habitat_station.gd")
+    for helper in ("func _brass_mat()", "func _copper_mat()", "func _iron_mat()", "func _glass_mat()"):
+        assert helper in text
+    for const in ("const PAD_RADIUS: float = 10.0", "const DOCK_HEIGHT: float = 1.4"):
+        assert const in text
+    styles_with_spinners = 0
+    for style in ("_build_frontier_aerostat", "_build_bio_trawler", "_build_colony_relay", "_build_colony_aerostat"):
+        body = func_body(text, style)
+        assert body.count("_brass_mat()") >= 3, "%s senza ottone" % style
+        if "_add_propeller(" in body or "_add_spinner(" in body:
+            styles_with_spinners += 1
+    assert styles_with_spinners >= 3
+    bio = func_body(text, "_build_bio_trawler")
+    assert "_translucent(" in bio, "bio_trawler deve restare organico/traslucido"
+
+
+# --------------------------------------------------------------------------------
+# 10. Postura eretta sul pad e animazioni di salto / atterraggio (PilotAnimator)
+# --------------------------------------------------------------------------------
+
+POSE_KEYS = ("body_pitch", "body_y_offset", "helmet_pitch", "leg_bend", "leg_spread",
+             "arm_pitch", "wing_fold", "wing_flare")
+POSE_STANDING, POSE_LAUNCHING, POSE_FLYING, POSE_LANDING = 0, 1, 2, 3
+
+
+def _gd_key_table(text, const_name):
+    """Legge una tabella `const NAME: Dictionary = { "canale": [[p, v], ...], ... }`."""
+    start = text.index("const %s: Dictionary = {" % const_name)
+    end = text.index("\n}", start)
+    table = {}
+    for name, arr in re.findall(r'"(\w+)":\s*(\[\[.*?\]\]),', text[start:end]):
+        table[name] = json.loads(arr)
+    return table
+
+
+@pytest.fixture(scope="module")
+def anim():
+    text = read("src/pilot_animator.gd")
+    c = gd_constants("src/pilot_animator.gd")
+    c["STANDING_BODY_PITCH"] = math.pi * 0.5
+    c["launch"] = _gd_key_table(text, "LAUNCH_KEYS")
+    c["landing"] = _gd_key_table(text, "LANDING_KEYS")
+    return c
+
+
+def sample_curve(keys, p):
+    q = 1.0 if p != p else clamp(p, 0.0, 1.0)
+    if q <= keys[0][0]:
+        return float(keys[0][1])
+    for (pa, va), (pb, vb) in zip(keys, keys[1:]):
+        if q <= pb:
+            t = 1.0 if pb - pa <= 1e-6 else (q - pa) / (pb - pa)
+            s = t * t * (3.0 - 2.0 * t)
+            return va + (vb - va) * s
+    return float(keys[-1][1])
+
+
+def evaluate_pose(c, pose, p, t_idle=0.0):
+    """Replica di PilotAnimator.evaluate_pose()."""
+    q = 1.0 if p != p else clamp(p, 0.0, 1.0)
+    out = {"pose": pose, "progress": q}
+    if pose == POSE_LAUNCHING:
+        for k, keys in c["launch"].items():
+            out[k] = sample_curve(keys, q)
+    elif pose == POSE_LANDING:
+        for k, keys in c["landing"].items():
+            out[k] = sample_curve(keys, q)
+    elif pose == POSE_FLYING:
+        for k in POSE_KEYS:
+            out[k] = 0.0
+    else:
+        out.update({
+            "body_pitch": c["STANDING_BODY_PITCH"],
+            "body_y_offset": c["STANDING_BODY_Y"] + math.sin(t_idle * c["BREATH_SPEED"]) * c["BREATH_AMPLITUDE_M"],
+            "leg_bend": c["STANDING_LEG_BEND"], "leg_spread": c["STANDING_LEG_SPREAD"],
+            "arm_pitch": 0.0, "wing_fold": 1.0, "wing_flare": 0.0,
+        })
+    out["helmet_pitch"] = -out["body_pitch"]
+    return out
+
+
+def pose_range(c, pose, key, p0, p1, n=200):
+    vals = [evaluate_pose(c, pose, p0 + (p1 - p0) * i / n)[key] for i in range(n + 1)]
+    return min(vals), max(vals)
+
+
+def test_pilot_animator_source():
+    text = read("src/pilot_animator.gd")
+    assert re.search(r"enum\s+Pose\s*\{\s*STANDING\s*,\s*LAUNCHING\s*,\s*FLYING\s*,\s*LANDING\s*\}", text)
+    for needle in ("const LAUNCH_DURATION_S: float = 0.65", "const LANDING_DURATION_S: float = 0.60",
+                   "const STANDING_BODY_PITCH: float = PI * 0.5", "const STANDING_BODY_Y: float = 0.75",
+                   "const CROUCH_DIP_M: float = 0.30", "const LEAP_BOOST_M: float = 0.45",
+                   "var pose: int = Pose.STANDING", "var progress: float = 1.0", "var idle_time: float = 0.0"):
+        assert needle in text, needle
+    for sig in ("func reset_standing() -> void", "func start_launch() -> void", "func start_landing() -> void",
+                "func set_flying() -> void", "func step(dt: float) -> Dictionary",
+                "static func evaluate_pose(pose_value: int, p: float, t_idle: float = 0.0) -> Dictionary"):
+        assert sig in text, sig
+    step = func_body(text, "step")
+    assert "is_nan(dt)" in step and "is_inf(dt)" in step and "dt > 0.0" in step
+
+
+def test_pilot_animator_tables_cover_all_channels(anim):
+    for table in ("launch", "landing"):
+        keys = anim[table]
+        assert set(keys) == set(POSE_KEYS) - {"helmet_pitch"}, table
+        for name, pts in keys.items():
+            ps = [pt[0] for pt in pts]
+            assert ps[0] == 0.0 and ps[-1] == 1.0 and ps == sorted(ps), (table, name)
+
+
+def test_standing_pose_upright(anim):
+    s = evaluate_pose(anim, POSE_STANDING, 1.0, 0.0)
+    assert s["body_pitch"] == pytest.approx(math.pi / 2)
+    assert s["helmet_pitch"] == pytest.approx(-math.pi / 2)
+    assert s["body_y_offset"] == pytest.approx(0.75)
+    assert (s["leg_bend"], s["leg_spread"], s["wing_fold"], s["wing_flare"]) == pytest.approx((0.05, 0.10, 1.0, 0.0))
+    breath = [evaluate_pose(anim, POSE_STANDING, 1.0, t * 0.05)["body_y_offset"] for t in range(200)]
+    assert min(breath) >= 0.75 - 0.0251 and max(breath) <= 0.75 + 0.0251 and max(breath) - min(breath) > 0.04
+
+
+def test_standing_boots_rest_on_pad(anim):
+    """Con il busto a +90 gradi il fondo dello stivale (z prono) scende a -DOCK_HEIGHT."""
+    pc = gd_constants("src/player_controller.gd")
+    dock_h = gd_constants("src/habitat_station.gd")["DOCK_HEIGHT"]
+    sole_z = pc["HIP_Z"] + pc["THIGH_LENGTH"] + pc["SHIN_LENGTH"] + 0.17 + 0.18
+    sole_y = anim["STANDING_BODY_Y"] - sole_z  # rotazione +90 attorno a X: z -> -y
+    assert -dock_h - 0.05 <= sole_y <= -dock_h + 0.2, sole_y
+
+
+def test_launch_phases(anim):
+    sy = anim["STANDING_BODY_Y"]
+    lo, _ = pose_range(anim, POSE_LAUNCHING, "body_y_offset", 0.0, 0.28)
+    _, bend = pose_range(anim, POSE_LAUNCHING, "leg_bend", 0.0, 0.28)
+    assert bend >= 0.55 and lo < sy - 0.18
+    assert lo == pytest.approx(sy - anim["CROUCH_DIP_M"], abs=0.01)
+    assert evaluate_pose(anim, POSE_LAUNCHING, 0.28)["body_pitch"] == pytest.approx(1.15, abs=0.01)
+    assert evaluate_pose(anim, POSE_LAUNCHING, 0.28)["arm_pitch"] < 0.0
+    _, peak = pose_range(anim, POSE_LAUNCHING, "body_y_offset", 0.28, 0.62)
+    assert peak >= sy + 0.15
+    assert peak == pytest.approx(sy + anim["LEAP_BOOST_M"], abs=0.01)
+    mid = evaluate_pose(anim, POSE_LAUNCHING, 0.62)
+    assert mid["body_pitch"] == pytest.approx(0.25, abs=0.01) and mid["wing_fold"] <= 0.06
+    end = evaluate_pose(anim, POSE_LAUNCHING, 1.0)
+    for k in POSE_KEYS:
+        assert end[k] == pytest.approx(0.0, abs=1e-9), k
+
+
+def test_landing_phases(anim):
+    sy = anim["STANDING_BODY_Y"]
+    _, flare = pose_range(anim, POSE_LANDING, "wing_flare", 0.0, 0.42)
+    assert flare >= 0.65
+    p42 = evaluate_pose(anim, POSE_LANDING, 0.42)
+    assert p42["body_pitch"] == pytest.approx(math.pi / 2, abs=0.01)
+    assert p42["helmet_pitch"] == pytest.approx(-math.pi / 2, abs=0.01)
+    assert p42["body_y_offset"] == pytest.approx(sy + 0.25, abs=0.01)
+    assert p42["leg_bend"] > evaluate_pose(anim, POSE_LANDING, 0.0)["leg_bend"]
+    lo, _ = pose_range(anim, POSE_LANDING, "body_y_offset", 0.42, 0.72)
+    _, bend = pose_range(anim, POSE_LANDING, "leg_bend", 0.42, 0.72)
+    assert lo < sy - 0.18 and bend >= 0.60
+    p72 = evaluate_pose(anim, POSE_LANDING, 0.72)
+    assert p72["wing_flare"] == pytest.approx(0.0, abs=1e-9) and p72["wing_fold"] == pytest.approx(0.8, abs=0.01)
+    stand = evaluate_pose(anim, POSE_STANDING, 1.0, 0.0)
+    end = evaluate_pose(anim, POSE_LANDING, 1.0)
+    for k in POSE_KEYS:
+        assert end[k] == pytest.approx(stand[k], abs=1e-9), k
+
+
+def test_pose_continuity_and_visor_forward(anim):
+    """Curve senza scatti e visiera argentata sempre orizzontale (casco = -busto)."""
+    stand = evaluate_pose(anim, POSE_STANDING, 1.0, 0.0)
+    fly = evaluate_pose(anim, POSE_FLYING, 1.0)
+    for pose, start, finish in ((POSE_LAUNCHING, stand, fly), (POSE_LANDING, fly, stand)):
+        first = evaluate_pose(anim, pose, 0.0)
+        for k in POSE_KEYS:
+            assert first[k] == pytest.approx(start[k], abs=1e-9), (pose, k)
+        prev = first
+        for i in range(1, 401):
+            cur = evaluate_pose(anim, pose, i / 400.0)
+            assert cur["helmet_pitch"] + cur["body_pitch"] == pytest.approx(0.0, abs=1e-12)
+            for k in POSE_KEYS:
+                assert abs(cur[k] - prev[k]) < 0.035, (pose, k, i)
+            prev = cur
+        last = evaluate_pose(anim, pose, 1.0)
+        for k in POSE_KEYS:
+            assert last[k] == pytest.approx(finish[k], abs=1e-9), (pose, k)
+
+
+def test_pose_clamping(anim):
+    for pose in (POSE_STANDING, POSE_LAUNCHING, POSE_FLYING, POSE_LANDING):
+        assert evaluate_pose(anim, pose, -5.0) == evaluate_pose(anim, pose, 0.0)
+        assert evaluate_pose(anim, pose, 9.0) == evaluate_pose(anim, pose, 1.0)
+        nan_pose = evaluate_pose(anim, pose, float("nan"))
+        assert all(math.isfinite(nan_pose[k]) for k in POSE_KEYS)
+    for table in ("launch", "landing"):
+        assert all(0.0 <= v <= 1.1 for _, v in anim[table]["leg_bend"])
+
+
+def test_player_rig_source():
+    text = read("src/player_controller.gd")
+    assert 'const PilotAnimatorScript := preload("res://src/pilot_animator.gd")' in text
+    assert "var animator: PilotAnimatorScript = PilotAnimatorScript.new()" in text
+    assert "var last_pose: Dictionary = {}" in text
+    assert "func dock_at(station: Node3D, instant: bool = false) -> void:" in text
+    for name in ('"BodyRig"', '"Leg" + suffix', '"Knee" + suffix', '"ArmRight" if side > 0.0 else "ArmLeft"'):
+        assert name in text, name
+    dock = func_body(text, "dock_at")
+    assert "animator.reset_standing()" in dock and "animator.start_landing()" in dock
+    assert "_apply_pose(last_pose)" in dock and "animator.step(0.0)" in dock
+    launch = func_body(text, "launch")
+    assert "state = FlightState.FLYING" in launch and "animator.start_launch()" in launch
+    assert "dock_at(station, true)" in func_body(text, "respawn")
+    assert "last_pose = animator.step(delta)" in func_body(text, "_physics_process")
+    assert '"pose_state": animator.pose' in text and '"pose_progress": animator.progress' in text
+    for build in ("_build_suit", "_build_helmet", "_build_wing", "_build_flatpack_engine"):
+        assert "_body_pivot.add_child(" in func_body(text, build), build
+    assert "_visual_root.add_child(_balloon_root)" in func_body(text, "_build_balloon")
+    apply_pose = func_body(text, "_apply_pose")
+    assert "_body_pivot.rotation = Vector3(body_pitch, 0.0, 0.0)" in apply_pose
+    assert '"helmet_pitch"' in apply_pose
+
+
+def test_main_spawns_standing():
+    assert 'player.call("dock_at", spawn, true)' in read("src/main.gd")
+
+
+# --------------------------------------------------------------------------------
+# 11. Fisica di volo verosimile: polare con AoA, stallo, salita, planata, picchiata
+# --------------------------------------------------------------------------------
+
+def fly_fixed(data, atmo_c, c, alt, pitch, throttle, seconds, v0=(0.0, 0.0, -30.0)):
+    """Assetto fisso a quota fissa: ritorna (v, airspeed, vy_min dopo 1 s, stallo AoA visto)."""
+    a = Atmosphere(data, atmo_c)
+    atmo = a.sample(alt)
+    v, dt = v0, 1.0 / 60.0
+    vy_min, stalled_seen = float("inf"), False
+    for i in range(int(seconds / dt)):
+        r = physics_step(c, v, pitch, atmo, throttle, False, dt)
+        v = r["velocity"]
+        stalled_seen = stalled_seen or r["is_stalled_aoa"]
+        if i >= 60:
+            vy_min = min(vy_min, v[1])
+    wind = (atmo["wind_speed_ms"] * c["WIND_DRIFT_SCALE"], 0.0, 0.0)
+    return v, vlen(vsub(v, wind)), vy_min, stalled_seen
+
+
+def test_flight_physics_source():
+    text = read("src/flight_physics.gd")
+    code = strip_comments(text)
+    assert "ALIGN_RATE" not in code and "LIFT_COEFF" not in code, "rimuovere il vecchio allineamento speed-preserving"
+    assert "static func lift_drag_coeffs(aoa_rad: float) -> Vector2" in text
+    body = func_body(text, "compute_step")
+    assert "right.cross(v_air)" in body, "portanza perpendicolare a v_air"
+    assert '"aoa_deg"' in body and '"is_stalled_aoa"' in body
+    assert "atan2(-v_up, maxf(v_fwd, 0.5))" in body
+
+
+def test_flight_aero_constants(phys_c):
+    c = phys_c
+    assert c["WING_AREA_OVER_MASS"] == 0.036
+    assert (c["CL_ZERO"], c["CL_SLOPE"], c["CL_MAX"]) == (0.38, 3.2, 1.45)
+    assert c["STALL_AOA_RAD"] == 0.34 and c["STALL_BLEND_RAD"] == 0.45
+    assert c["INDUCED_DRAG_K"] == 0.072 and c["STALL_DRAG_EXTRA"] == 0.42
+    assert c["SIDE_DRAG_COEFF"] == 0.45 and c["MAX_LIFT_ACCEL"] == 16.0 and c["BASE_LINEAR_DRAG"] == 0.015
+    assert c["THRUST_MAX_ACCEL"] == 4.5 and c["THRUST_DENSITY_REF"] == 0.45 and c["THRUST_FACTOR_MAX"] == 1.15
+    # Spinta strettamente sub-gravitazionale: niente decollo/salita verticale da razzo.
+    assert c["THRUST_MAX_ACCEL"] * c["THRUST_FACTOR_MAX"] == pytest.approx(5.175)
+    assert c["THRUST_MAX_ACCEL"] * c["THRUST_FACTOR_MAX"] < c["VENUS_GRAVITY"]
+    # A 61.5 km (rho ~0.392) la spinta sale di circa +31% rispetto alla vecchia taratura (4.2 / 0.55).
+    new_t = c["THRUST_MAX_ACCEL"] * clamp(0.392 / c["THRUST_DENSITY_REF"], c["THRUST_FACTOR_MIN"], c["THRUST_FACTOR_MAX"])
+    old_t = 4.2 * clamp(0.392 / 0.55, c["THRUST_FACTOR_MIN"], c["THRUST_FACTOR_MAX"])
+    assert new_t == pytest.approx(3.92, abs=0.01) and new_t / old_t == pytest.approx(1.31, abs=0.01)
+    # A 66 km (rho 0.185) il motore resta sotto meta' gravita'.
+    assert c["THRUST_MAX_ACCEL"] * (0.185 / c["THRUST_DENSITY_REF"]) == pytest.approx(1.85, abs=0.01)
+    assert c["THRUST_MAX_ACCEL"] * (0.185 / c["THRUST_DENSITY_REF"]) < c["VENUS_GRAVITY"] * 0.5
+
+
+def test_polar_continuity_and_stall(phys_c):
+    c = phys_c
+    cl0, cd0 = lift_drag_coeffs(c, 0.0)
+    assert cl0 == pytest.approx(c["CL_ZERO"])
+    assert cd0 == pytest.approx(c["CD_ZERO"] + c["INDUCED_DRAG_K"] * cl0 * cl0)
+    prev = lift_drag_coeffs(c, -math.pi)
+    for i in range(1, 4001):
+        a = -math.pi + 2.0 * math.pi * i / 4000.0
+        cur = lift_drag_coeffs(c, a)
+        assert all(math.isfinite(x) for x in cur)
+        assert abs(cur[0] - prev[0]) < 0.03 and abs(cur[1] - prev[1]) < 0.03, a
+        assert cur[1] >= c["CD_ZERO"] - 1e-9 and abs(cur[0]) <= c["CL_MAX"] + 1e-9
+        prev = cur
+    edge = lift_drag_coeffs(c, c["STALL_AOA_RAD"])
+    deep = lift_drag_coeffs(c, c["STALL_AOA_RAD"] + 0.6)
+    assert deep[0] < edge[0] * 0.75 and deep[1] > edge[1] + 0.3
+    assert lift_drag_coeffs(c, float("nan")) == lift_drag_coeffs(c, 0.0)
+
+
+def test_level_flight_lift_about_g(data, atmo_c, phys_c):
+    a = Atmosphere(data, atmo_c)
+    r = physics_step(phys_c, (0.0, 0.0, -30.0), 0.0, a.sample(52.0), 0.0, False, 0.016)
+    assert abs(r["lift_force"] - phys_c["VENUS_GRAVITY"]) < 1.5
+    assert abs(r["aoa_deg"]) < 0.01 and not r["is_stalled_aoa"]
+
+
+def test_lift_adds_no_energy(phys_c):
+    """Senza motore: dE/dt = v . a_aero <= 0 per ogni assetto (portanza perpendicolare a v_air)."""
+    g = phys_c["VENUS_GRAVITY"]
+    h = 0.01
+    for rho in (0.45, 1.35, 2.73):
+        atmo = {"density_kg_m3": rho, "alt_km": 52.0, "wind_speed_ms": 0.0}
+        for pitch in (-60.0, -10.0, 0.0, 8.0, 25.0, 60.0):
+            for v in ((0.0, 0.0, -30.0), (4.0, -6.0, -22.0), (-3.0, 9.0, -15.0), (0.0, -20.0, -5.0), (12.0, 0.0, 0.0)):
+                nv = physics_step(phys_c, v, pitch, atmo, 0.0, False, h)["velocity"]
+                acc = vadd(vmul(vsub(nv, v), 1.0 / h), (0.0, g, 0.0))
+                assert vdot(v, acc) <= 1e-6, (rho, pitch, v)
+    # Lungo il flusso agisce solo la resistenza: la portanza non ha componente lungo v_air.
+    for rho in (0.45, 1.35, 2.73):
+        atmo = {"density_kg_m3": rho, "alt_km": 52.0, "wind_speed_ms": 0.0}
+        for pitch in (-30.0, -6.0, -3.0, 0.0, 4.0, 12.0, 40.0):
+            for v in ((0.0, 0.0, -30.0), (0.0, 2.0, -30.0), (0.0, -6.0, -22.0), (0.0, 9.0, -15.0), (0.0, -20.0, -5.0)):
+                r = physics_step(phys_c, v, pitch, atmo, 0.0, False, h)
+                acc = vadd(vmul(vsub(r["velocity"], v), 1.0 / h), (0.0, g, 0.0))
+                speed = vlen(v)
+                cd = lift_drag_coeffs(phys_c, math.radians(r["aoa_deg"]))[1]
+                drag = 0.5 * rho * speed * speed * phys_c["WING_AREA_OVER_MASS"] * cd + phys_c["BASE_LINEAR_DRAG"] * speed
+                assert vdot(acc, vmul(v, 1.0 / speed)) == pytest.approx(-drag, abs=1e-6), (rho, pitch, v)
+
+
+def test_zero_airspeed_fallback(phys_c):
+    r = physics_step(phys_c, (0.0, 0.0, 0.0), 30.0, {"density_kg_m3": 1.3, "alt_km": 52.0, "wind_speed_ms": 0.0}, 1.0, False, 0.016)
+    assert all(math.isfinite(x) for x in r["velocity"])
+    assert r["aoa_deg"] == 0.0 and not r["is_stalled_aoa"]
+
+
+def test_realistic_climb_at_52km(data, atmo_c, phys_c):
+    v, _, _, _ = fly_fixed(data, atmo_c, phys_c, 52.0, 12.0, 1.0, 15.0)
+    assert 1.5 <= v[1] <= 11.0, v
+    v20, _, _, _ = fly_fixed(data, atmo_c, phys_c, 52.0, 20.0, 1.0, 30.0)
+    assert v20[1] < 12.0
+
+
+@pytest.mark.parametrize("pitch", [50.0, 60.0])
+def test_steep_climb_stalls_and_sinks(data, atmo_c, phys_c, pitch):
+    _, airspeed, vy_min, stalled_seen = fly_fixed(data, atmo_c, phys_c, 52.0, pitch, 1.0, 12.0)
+    assert stalled_seen, "stallo aerodinamico atteso"
+    assert vy_min < 0.0, "vy deve diventare negativa entro 12 s"
+    assert airspeed < 30.0
+
+
+def test_engine_off_glide(data, atmo_c, phys_c):
+    v, airspeed, _, stalled_seen = fly_fixed(data, atmo_c, phys_c, 52.0, -4.0, 0.0, 60.0)
+    assert -7.0 <= v[1] <= -1.2, v
+    assert airspeed / abs(v[1]) >= 4.0
+    assert not stalled_seen
+
+
+def test_dive_terminal_speed_depends_on_density(data, atmo_c, phys_c):
+    a = Atmosphere(data, atmo_c)
+    assert a.sample(45.0)["density_kg_m3"] == pytest.approx(2.73)
+    assert a.sample(60.0)["density_kg_m3"] == pytest.approx(0.47)
+    _, s45, _, _ = fly_fixed(data, atmo_c, phys_c, 45.0, -60.0, 0.0, 60.0)
+    _, s60, _, _ = fly_fixed(data, atmo_c, phys_c, 60.0, -60.0, 0.0, 60.0)
+    assert s45 > 30.0, "la picchiata accelera oltre la crociera"
+    assert s60 - s45 >= 12.0, (s45, s60)
+
+
+def test_player_stall_recovery_and_telemetry():
+    c = gd_constants("src/player_controller.gd")
+    assert c["LAUNCH_SPEED"] == 22.0 and c["LAUNCH_LIFT"] == 3.5
+    text = read("src/player_controller.gd")
+    assert re.search(r"@export var pitch_rate: float = 1\.15", text)
+    body = func_body(text, "_process_flying")
+    assert '"is_stalled_aoa"' in body and "not balloon_active" in body
+    assert "STALL_RECOVERY_PITCH_RATE" in body and "STALL_RECOVERY_NOSE_Y" in body
+    assert c["STALL_RECOVERY_PITCH_RATE"] == 0.55 and c["STALL_RECOVERY_NOSE_Y"] == -0.15
+    tele = func_body(text, "_emit_telemetry")
+    assert '"aoa_deg"' in tele and '"is_stalled_aoa"' in tele
+
+
+def test_hud_aoa_and_stall_alarm_source():
+    text = read("src/hud_controller.gd")
+    alarms = func_body(text, "_update_alarms")
+    assert "STALLO AERODINAMICO - abbassa il muso" in alarms
+    assert re.search(r"elif state == STATE_FLYING and bool\(data\.get\(\"is_stalled_aoa\", false\)\)", alarms)
+    # L'angolo d'attacco ora e' sul cruscotto grafico (barra AoA con soglia di stallo).
+    dash = read("src/cockpit_dashboard.gd")
+    assert 'aoa_deg = _num(data.get("aoa_deg", 0.0), 0.0)' in dash
+    assert "FlightInstrumentsScript.STALL_AOA_DEG" in func_body(dash, "_draw_vario_aoa")
+
+
+# --------------------------------------------------------------------------------
+# 12. Ecosistema di Venere: wild floaters (singoli e branchi) e mandrie di trawlers
+# --------------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def eco_c():
+    return gd_constants("src/ecosystem_model.gd")
+
+
+def eco_wind(layers, alt, c):
+    """Replica di EcosystemModel.sample_wind_speed_ms."""
+    pts = sorted((l["alt_km"], l["wind_speed_ms"]) for l in layers
+                 if isinstance(l, dict) and isinstance(l.get("alt_km"), (int, float)) and isinstance(l.get("wind_speed_ms"), (int, float)))
+    if not pts or not math.isfinite(alt):
+        return c["DEFAULT_WIND_SPEED_MS"]
+    if alt <= pts[0][0]:
+        return pts[0][1]
+    if alt >= pts[-1][0]:
+        return pts[-1][1]
+    for (a0, w0), (a1, w1) in zip(pts, pts[1:]):
+        if alt <= a1:
+            return w0 if a1 <= a0 else w0 + (w1 - w0) * (alt - a0) / (a1 - a0)
+    return pts[-1][1]
+
+
+def eco_drift_vx(kind, wind, c):
+    if not math.isfinite(wind):
+        wind = c["DEFAULT_WIND_SPEED_MS"]
+    k = c["WIND_COUPLING_TRAWLER"] if kind == "trawler" else c["WIND_COUPLING_FLOATER"]
+    return max(wind, 0.0) * c["WIND_DRIFT_SCALE"] * k
+
+
+def eco_organisms(data, c):
+    """Replica di EcosystemModel._load: lista piatta di organismi normalizzati."""
+    eco = data["ecosystem"]
+    layers = data.get("layers", [])
+    out = []
+    gi = 0
+
+    def make(src, kind, gid, mi, gi, center, offset, radius, name, oid):
+        r = clamp(radius, c["MIN_RADIUS_M"], c["MAX_RADIUS_M"])
+        gp = gi * c["GROUP_PHASE_STEP"]
+        ratio = c["TRAWLER_DOME_RATIO"] if kind == "trawler" else c["DOME_HEIGHT_RATIO"]
+        wind = eco_wind(layers, src["alt_km"], c)
+        return {"id": oid, "name": name, "kind": kind, "group_id": gid, "radius_m": r,
+                "wind_speed_ms": wind, "wind_vx": eco_drift_vx(kind, wind, c),
+                "base_center": center, "member_offset": offset,
+                "drift_radius_m": clamp(src["drift_radius_m"], 0.0, c["MAX_DRIFT_RADIUS_M"]),
+                "drift_speed_ms": clamp(src["drift_speed_ms"], 0.0, c["MAX_DRIFT_SPEED_MS"]),
+                "group_phase": gp,
+                "bob_amp": clamp(r * c["BOB_AMP_RATIO"], c["BOB_AMP_MIN"], c["BOB_AMP_MAX"]),
+                "bob_speed": c["BOB_SPEED_BASE"] + c["BOB_SPEED_STEP"] * (mi % 3),
+                "bob_phase": mi * c["MEMBER_BOB_PHASE_STEP"] + gp * 0.5,
+                "crown_top_y": r * ratio}
+
+    def wy(alt):
+        return (alt - c["ALTITUDE_MIN_KM"]) * c["WORLD_Y_PER_KM"]
+
+    for s in eco["solo_floaters"]:
+        center = (s["pos_xz"][0], wy(s["alt_km"]), s["pos_xz"][1])
+        out.append(make(s, "wild_floater", "", 0, gi, center, (0.0, 0.0, 0.0), s["radius_m"], s["name"], s["id"]))
+        gi += 1
+    for key, kind in (("floater_flocks", "wild_floater"), ("trawler_groups", "trawler")):
+        for g in eco[key]:
+            center = (g["center_xz"][0], wy(g["alt_km"]), g["center_xz"][1])
+            for mi, m in enumerate(g["members"]):
+                out.append(make(g, kind, g["id"], mi, gi, center, tuple(m["offset"]), m["radius_m"],
+                                "%s %d" % (g["name"], mi + 1), "%s_%d" % (g["id"], mi)))
+            gi += 1
+    return out
+
+
+def eco_kin(c, o):
+    R, spd = max(o["drift_radius_m"], 0.0), max(o["drift_speed_ms"], 0.0)
+    w = spd / R if R > 0.01 else 0.0
+    vx = o["wind_vx"]
+    gust = min(R * 0.25, vx * c["WIND_GUST_RATIO"] / w) if w > 0.0001 else 0.0
+    return w, vx, gust, R * c["DRIFT_Z_MEANDER"]
+
+
+def eco_position(c, o, t):
+    if not math.isfinite(t):
+        t = 0.0
+    w, vx, gust, rz = eco_kin(c, o)
+    a = t * w + o["group_phase"]
+    bob = math.sin(t * o["bob_speed"] + o["bob_phase"]) * o["bob_amp"]
+    drift = (t * vx + math.sin(a) * gust, bob, math.cos(a) * rz)
+    return vadd(vadd(o["base_center"], o["member_offset"]), drift)
+
+
+def eco_velocity(c, o, t):
+    if not math.isfinite(t):
+        t = 0.0
+    w, vx, gust, rz = eco_kin(c, o)
+    a = t * w + o["group_phase"]
+    bs = o["bob_speed"]
+    return (vx + math.cos(a) * w * gust, math.cos(t * bs + o["bob_phase"]) * bs * o["bob_amp"], -math.sin(a) * w * rz)
+
+
+def eco_wrap_shift(c, x):
+    if not math.isfinite(x):
+        x = 0.0
+    return math.floor((x - c["CORRIDOR_X_MIN"]) / c["CORRIDOR_SPAN_M"]) * c["CORRIDOR_SPAN_M"]
+
+
+def eco_wrapped(c, o, t):
+    p = eco_position(c, o, t)
+    return (p[0] - eco_wrap_shift(c, p[0] - o["member_offset"][0]), p[1], p[2])
+
+
+def test_ecosystem_json_schema(data):
+    eco = data["ecosystem"]
+    assert set(eco) >= {"solo_floaters", "floater_flocks", "trawler_groups"}
+    for key in ("layers", "habitats", "weather_cells", "constants"):
+        assert key in data, key
+    ids = set()
+    for s in eco["solo_floaters"]:
+        assert set(s) >= {"id", "name", "alt_km", "pos_xz", "radius_m", "drift_radius_m", "drift_speed_ms"}
+        assert 48.0 <= s["alt_km"] <= 59.0 and len(s["pos_xz"]) == 2
+        ids.add(s["id"])
+    for g in eco["floater_flocks"]:
+        assert 48.0 <= g["alt_km"] <= 59.0
+    for g in eco["trawler_groups"]:
+        assert 46.5 <= g["alt_km"] <= 48.5 or 50.5 <= g["alt_km"] <= 52.5, g["id"]
+    for g in eco["floater_flocks"] + eco["trawler_groups"]:
+        assert set(g) >= {"id", "name", "alt_km", "center_xz", "drift_radius_m", "drift_speed_ms", "members"}
+        for m in g["members"]:
+            assert len(m["offset"]) == 3 and m["radius_m"] > 0.0
+        ids.add(g["id"])
+    assert len(ids) == len(eco["solo_floaters"]) + len(eco["floater_flocks"]) + len(eco["trawler_groups"]), "id duplicati"
+
+
+def test_ecosystem_composition(data):
+    eco = data["ecosystem"]
+    solo = [s["radius_m"] for s in eco["solo_floaters"]]
+    assert len(solo) >= 3 and min(solo) <= 6.0 and max(solo) >= 20.0
+    assert len(eco["floater_flocks"]) >= 2
+    for g in eco["floater_flocks"]:
+        r = [m["radius_m"] for m in g["members"]]
+        assert len(r) >= 4 and min(r) <= 6.0 and max(r) >= 15.0, g["id"]
+    assert len(eco["trawler_groups"]) >= 2
+    for g in eco["trawler_groups"]:
+        r = [m["radius_m"] for m in g["members"]]
+        assert len(r) >= 3 and min(r) >= 10.0, g["id"]
+
+
+def test_ecosystem_clear_of_habitat_pads(data, atmo_c, eco_c):
+    orgs = eco_organisms(data, eco_c)
+    pads = [(h["pos_xz"][0], (h["alt_km"] - atmo_c["ALTITUDE_MIN_KM"]) * atmo_c["WORLD_Y_PER_KM"], h["pos_xz"][1])
+            for h in data["habitats"]]
+    for o in orgs:
+        center = vadd(o["base_center"], o["member_offset"])
+        for pad in pads:
+            assert math.dist(center, pad) >= 35.0, o["id"]
+            # Piu' giri del corridoio del vento (0..600 s).
+            worst = min(math.dist(eco_wrapped(eco_c, o, i * 1.0), pad) for i in range(601)) - o["radius_m"]
+            assert worst >= 35.0, (o["id"], worst)
+
+
+def test_ecosystem_organisms_do_not_collide(data, eco_c):
+    orgs = eco_organisms(data, eco_c)
+    for i in range(0, 1201):
+        t = i * 0.5
+        pos = [eco_wrapped(eco_c, o, t) for o in orgs]
+        for a in range(len(orgs)):
+            for b in range(a + 1, len(orgs)):
+                gap = math.dist(pos[a], pos[b]) - orgs[a]["radius_m"] - orgs[b]["radius_m"]
+                assert gap > 2.0, (orgs[a]["id"], orgs[b]["id"], t)
+
+
+def test_ecosystem_model_constants(eco_c):
+    c = eco_c
+    assert (c["MIN_RADIUS_M"], c["MAX_RADIUS_M"]) == (4.0, 30.0)
+    assert (c["DOME_HEIGHT_RATIO"], c["TRAWLER_DOME_RATIO"]) == (0.52, 0.58)
+    assert c["CROWN_DOCK_HEIGHT"] == gd_constants("src/habitat_station.gd")["DOCK_HEIGHT"] == 1.4
+    assert (c["WORLD_Y_PER_KM"], c["ALTITUDE_MIN_KM"]) == (40.0, 40.0)
+    assert "DRIFT_X_STRETCH" not in c and "DRIFT_Z_SQUASH" not in c, "vecchia ellisse chiusa rimossa"
+    assert c["WIND_DRIFT_SCALE"] == gd_constants("src/flight_physics.gd")["WIND_DRIFT_SCALE"] == 0.12
+    assert (c["WIND_COUPLING_FLOATER"], c["WIND_COUPLING_TRAWLER"]) == (0.90, 0.65)
+    assert (c["DEFAULT_WIND_SPEED_MS"], c["WIND_GUST_RATIO"], c["DRIFT_Z_MEANDER"]) == (65.0, 0.14, 0.20)
+    assert (c["CORRIDOR_X_MIN"], c["CORRIDOR_X_MAX"], c["CORRIDOR_SPAN_M"]) == (-650.0, 750.0, 1400.0)
+    assert c["CORRIDOR_X_MAX"] - c["CORRIDOR_X_MIN"] == c["CORRIDOR_SPAN_M"]
+
+
+def test_ecosystem_source_contract():
+    text = read("src/ecosystem_model.gd")
+    for sig in ("func load_from_dict(data: Dictionary) -> void",
+                'func load_from_file(path: String = "res://data/venus_atmosphere.json") -> Error',
+                "static func crown_top_y(kind: String, radius_m: float) -> float",
+                "static func refuel_profile_for_kind(kind: String) -> Dictionary",
+                "static func compute_position(spec: Dictionary, time_s: float) -> Vector3",
+                "static func compute_velocity(spec: Dictionary, time_s: float) -> Vector3",
+                "static func sample_wind_speed_ms(layers: Array, alt_km: float) -> float",
+                "static func wind_drift_vx(kind: String, wind_speed_ms: float) -> float",
+                "static func corridor_wrap_shift(x: float) -> float",
+                "static func compute_wrapped_position(spec: Dictionary, time_s: float) -> Vector3"):
+        assert sig in text, sig
+    assert '"wind_speed_ms": wind' in text and '"wind_vx": wind_drift_vx(kind, wind)' in text
+    assert 'data.get("layers", [])' in func_body(text, "load_from_dict")
+    assert "DEFAULT_ECOSYSTEM" in text and "randf" not in text and "randi" not in text
+    assert re.search(r'const PROFILE_WILD_FLOATER: Dictionary = \{"energy": 0\.0, "oxygen": 0\.6, "balloon_gas": 0\.45, "cooling": 0\.5, "acid_repair": 0\.0\}', text)
+    assert re.search(r'const PROFILE_TRAWLER: Dictionary = \{"energy": 0\.65, "oxygen": 0\.85, "balloon_gas": 0\.85, "cooling": 0\.8, "acid_repair": 0\.6\}', text)
+
+
+def test_ecosystem_drift_continuous_and_cohesive(data, eco_c):
+    orgs = eco_organisms(data, eco_c)
+    dt = 0.05
+    for o in orgs:
+        prev = eco_position(eco_c, o, 0.0)
+        vmax = o["wind_vx"] * (1.0 + eco_c["WIND_GUST_RATIO"]) + o["drift_speed_ms"] + 1.0
+        for i in range(1, 2400):
+            t = i * dt
+            p = eco_position(eco_c, o, t)
+            assert math.dist(p, prev) <= vmax * dt, o["id"]
+            prev = p
+        for t in (3.0, 47.0, 311.0):
+            fd = vmul(vsub(eco_position(eco_c, o, t + 1e-4), eco_position(eco_c, o, t - 1e-4)), 1.0 / 2e-4)
+            assert math.dist(fd, eco_velocity(eco_c, o, t)) < 1e-4
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            assert all(math.isfinite(x) for x in eco_position(eco_c, o, bad))
+    groups = {}
+    for o in orgs:
+        if o["group_id"]:
+            groups.setdefault(o["group_id"], []).append(o)
+    assert len(groups) >= 4
+    for gid, members in groups.items():
+        def mean_d(t):
+            ps = [eco_wrapped(eco_c, m, t) for m in members]
+            d = [math.dist(ps[i], ps[j]) for i in range(len(ps)) for j in range(i + 1, len(ps))]
+            return sum(d) / len(d)
+        d0 = mean_d(0.0)
+        assert max(abs(mean_d(t * 5.0) - d0) for t in range(121)) < 3.0, gid
+        # Ricircolo all'unisono: stesso shift per tutti i membri.
+        for i in range(601):
+            shifts = {round(eco_position(eco_c, m, float(i))[0] - eco_wrapped(eco_c, m, float(i))[0], 6) for m in members}
+            assert len(shifts) == 1, (gid, i)
+
+
+def test_crown_geometry(data, eco_c):
+    for o in eco_organisms(data, eco_c):
+        ratio = eco_c["TRAWLER_DOME_RATIO"] if o["kind"] == "trawler" else eco_c["DOME_HEIGHT_RATIO"]
+        assert o["crown_top_y"] == pytest.approx(o["radius_m"] * ratio)
+    text = read("src/floating_organism.gd")
+    dock = func_body(text, "get_dock_position")
+    assert "crown_top_y + EcosystemModelScript.CROWN_DOCK_HEIGHT" in dock
+    crown = func_body(text, "_build_crown_dock")
+    assert 'body.name = "CrownBody"' in crown and 'dock_area.name = "DockArea"' in crown
+    assert "clampf(radius_m * 0.72, 3.0, 18.0)" in crown
+    assert "maxf(radius_m * 0.85, DOCK_ZONE_MIN_RADIUS)" in crown
+    assert "dock_area.monitoring = true" in crown and "dock_area.monitorable = false" in crown
+    c = gd_constants("src/floating_organism.gd")
+    assert (c["DOCK_ZONE_BELOW"], c["DOCK_ZONE_ABOVE"], c["DOCK_ZONE_MIN_RADIUS"]) == (1.0, 9.0, 6.5)
+    assert "dome.height = crown_top_y * 2.0" in text, "sommita' della cupola a crown_top_y"
+    assert '"CrownRing"' in text and "_build_trawler" in text and "_build_wild_floater" in text
+    for sig in ("signal pilot_entered_pad(station: Node3D, body: Node3D)",
+                "signal pilot_exited_pad(station: Node3D, body: Node3D)",
+                "func configure(spec: Dictionary, weather_system: WeatherSystemScript = null) -> void",
+                "func get_dock_position() -> Vector3", "func get_beacon_position() -> Vector3",
+                "func get_refuel_profile() -> Dictionary", "func get_drift_velocity() -> Vector3",
+                "var is_safe_respawn: bool = false"):
+        assert sig in text, sig
+
+
+@pytest.mark.parametrize("kind,expect", [
+    ("wild_floater", {"energy": 0.0, "oxygen": 0.6, "balloon_gas": 0.45, "cooling": 0.5, "acid_repair": 0.0}),
+    ("trawler", {"energy": 0.65, "oxygen": 0.85, "balloon_gas": 0.85, "cooling": 0.8, "acid_repair": 0.6}),
+])
+def test_refuel_profiles_on_suit(suit_c, kind, expect):
+    base, prof = Suit(suit_c), Suit(suit_c)
+    for s in (base, prof):
+        s.energy, s.oxygen, s.balloon_gas, s.suit_heat, s.acid_wear = 20.0, 30.0, 10.0, 60.0, 50.0
+    base.refuel(0.5)
+    prof.refuel(0.5, 1.0, expect)
+    assert prof.energy - 20.0 == pytest.approx((base.energy - 20.0) * expect["energy"])
+    assert prof.oxygen - 30.0 == pytest.approx((base.oxygen - 30.0) * expect["oxygen"])
+    assert prof.balloon_gas - 10.0 == pytest.approx((base.balloon_gas - 10.0) * expect["balloon_gas"])
+    assert 60.0 - prof.suit_heat == pytest.approx((60.0 - base.suit_heat) * expect["cooling"])
+    assert 50.0 - prof.acid_wear == pytest.approx((50.0 - base.acid_wear) * expect["acid_repair"])
+    if kind == "wild_floater":
+        assert prof.energy == 20.0 and prof.oxygen > 30.0 and prof.balloon_gas > 10.0 and prof.suit_heat < 60.0
+    else:
+        assert prof.energy > 20.0 and prof.acid_wear < 50.0
+
+
+def test_refuel_profile_empty_is_baseline(suit_c):
+    a, b = Suit(suit_c), Suit(suit_c)
+    for s in (a, b):
+        s.energy, s.oxygen, s.balloon_gas, s.suit_heat, s.acid_wear = 20.0, 30.0, 10.0, 60.0, 50.0
+    a.refuel(0.7)
+    b.refuel(0.7, 1.0, {})
+    assert (a.energy, a.oxygen, a.balloon_gas, a.suit_heat, a.acid_wear) == (b.energy, b.oxygen, b.balloon_gas, b.suit_heat, b.acid_wear)
+    text = read("src/suit_systems.gd")
+    assert "func refuel(dt: float, rate_multiplier: float = 1.0, profile: Dictionary = {}) -> void" in text
+    for key in ("energy", "oxygen", "balloon_gas", "cooling", "acid_repair"):
+        assert '_profile_rate(profile, "%s")' % key in func_body(text, "refuel")
+
+
+def test_player_organism_docking_source():
+    text = read("src/player_controller.gd")
+    docked = func_body(text, "_process_docked")
+    assert 'has_method("get_refuel_profile")' in docked and "suit.refuel(delta, 1.0, prof)" in docked
+    dock = func_body(text, "dock_at")
+    assert "is_safe_respawn_station(station)" in dock and "last_station = station" in dock
+    safe = func_body(text, "is_safe_respawn_station")
+    assert 'station.get("is_safe_respawn")' in safe and "safe == null or bool(safe)" in safe
+    launch = func_body(text, "launch")
+    assert 'has_method("get_drift_velocity")' in launch
+    assert re.search(r"velocity \+= Vector3\(\(drift as Vector3\)\.x, 0\.0, \(drift as Vector3\)\.z\)", launch)
+    tele = func_body(text, "_emit_telemetry")
+    assert '"docked_kind"' in tele and '"pad_zone_kind"' in tele
+    kind = func_body(text, "station_kind")
+    assert 'station.get("organism_kind")' in kind and "KIND_HABITAT" in kind
+
+
+def test_radar_and_hud_organisms_source():
+    radar = read("src/radar_minimap.gd")
+    sig = re.search(r"func update_radar\((.*?)\)\s*->", radar, re.S).group(1)
+    assert re.search(r"organisms: Array = \[\],\s*selected_target: Node3D = null\s*$", sig.strip()), \
+        "organisms e poi selected_target devono essere gli ultimi parametri opzionali"
+    assert "var last_organism_blips: Array = []" in radar
+    body = func_body(radar, "update_radar")
+    for key in ('"kind"', '"offset"', '"clamped"', '"radius_m"', '"delta_glyph"', '"color"'):
+        assert key in body, key
+    draw = func_body(radar, "_draw")
+    assert draw.index("last_organism_blips") < draw.index("for b in last_blips"), "organismi disegnati prima degli habitat"
+    hud = read("src/hud_controller.gd")
+    assert "func setup(player_node: Node3D, camera_node: Camera3D, station_nodes: Array, cells: Array = [], organism_nodes: Array = []) -> void" in hud
+    assert "organisms, get_selected_target())" in func_body(hud, "_update_radar")
+    alarms = func_body(hud, "_update_alarms")
+    assert '"POSATO SU %s (O2 + Gas | no energia) [SPAZIO/F per saltare]"' in alarms
+    assert '"ATTRACCATO SU TRAWLER %s (rifornimento) [SPAZIO/F per saltare]"' in alarms
+    assert '"ATTRACCATO - %s (rifornimento) [SPAZIO/F per decollare]"' in alarms
+
+
+def test_main_spawns_ecosystem():
+    text = read("src/main.gd")
+    assert "EcosystemModelScript.new()" in text and "load_from_file(DATA_PATH)" in text
+    body = func_body(text, "_spawn_ecosystem")
+    assert 'ecosystem_root.name = "Ecosystem"' in body and "FloatingOrganismScript.new()" in body
+    assert '"pilot_entered_pad", Callable(player, "on_pad_entered")' in body
+    assert '"pilot_exited_pad", Callable(player, "on_pad_exited")' in body
+    assert 'hud.call("setup", player, chase_camera, stations, weather.cells, organisms)' in text
+    assert 'org.call("configure", spec, weather)' in body
+
+
+def test_ecosystem_wind_drift_replica(data, eco_c):
+    orgs = {o["id"]: o for o in eco_organisms(data, eco_c)}
+    for o in orgs.values():
+        vxs = [eco_velocity(eco_c, o, i * 0.5)[0] for i in range(1200)]
+        assert min(vxs) > 0.0, o["id"]
+        if o["kind"] == "trawler":
+            assert 4.5 <= o["wind_vx"] <= 5.4, (o["id"], o["wind_vx"])
+        else:
+            assert 6.7 <= o["wind_vx"] <= 9.0, (o["id"], o["wind_vx"])
+    assert orgs["floater_solitaire_haut"]["wind_vx"] > orgs["flock_soufre_profond_0"]["wind_vx"] + 1.0
+    assert orgs["floater_jeune_errant"]["wind_vx"] > orgs["herd_st_laurent_temperate_0"]["wind_vx"] + 1.5
+    for t in (3.0, 47.0, 311.0):
+        for o in orgs.values():
+            fd = vmul(vsub(eco_position(eco_c, o, t + 1e-4), eco_position(eco_c, o, t - 1e-4)), 1.0 / 2e-4)
+            assert math.dist(fd, eco_velocity(eco_c, o, t)) < 1e-4
+
+
+@pytest.mark.parametrize("alt,expected", [(30.0, 45.0), (52.5, 70.0), (57.5, 82.5), (80.0, 108.0), (float("nan"), 65.0)])
+def test_ecosystem_wind_sampling_replica(data, eco_c, alt, expected):
+    assert eco_wind(data["layers"], alt, eco_c) == pytest.approx(expected)
+    assert eco_wind([], 52.0, eco_c) == 65.0
+
+
+@pytest.mark.parametrize("x,shift", [(0.0, 0.0), (749.0, 0.0), (751.0, 1400.0), (-650.0, 0.0), (-651.0, -1400.0), (2200.0, 2800.0)])
+def test_corridor_wrap_replica(eco_c, x, shift):
+    assert eco_wrap_shift(eco_c, x) == shift
+    assert eco_c["CORRIDOR_X_MIN"] <= x - shift < eco_c["CORRIDOR_X_MAX"]
+
+
+def test_ecosystem_wind_source():
+    text = read("src/ecosystem_model.gd")
+    assert "maxf(_finite(wind_speed_ms, DEFAULT_WIND_SPEED_MS), 0.0) * WIND_DRIFT_SCALE * coupling" in text
+    assert "floor((_finite(x, 0.0) - CORRIDOR_X_MIN) / CORRIDOR_SPAN_M) * CORRIDOR_SPAN_M" in text
+    kin = func_body(text, "_kinematics")
+    assert "minf(radius * 0.25, (wind_vx * WIND_GUST_RATIO) / omega) if omega > 0.0001 else 0.0" in kin
+    assert '"rz": radius * DRIFT_Z_MEANDER' in kin
+    pos = func_body(text, "compute_position")
+    assert 'var dx: float = t * k["wind_vx"] + sin(a) * k["rx_gust"]' in pos
+    vel = func_body(text, "compute_velocity")
+    assert 'k["wind_vx"] + cos(a) * w * k["rx_gust"]' in vel
+    wrap = func_body(text, "compute_wrapped_position")
+    assert 'pos.x - _vec(spec, "member_offset").x' in wrap and "corridor_wrap_shift(group_x)" in wrap
+
+
+def wind_trail_angles(c, x, z):
+    x = 0.0 if not math.isfinite(x) else x
+    z = 0.0 if not math.isfinite(z) else z
+    m = c["TENTACLE_TRAIL_MAX"]
+    return clamp(z * c["TENTACLE_TRAIL_SCALE"], -m, m), clamp(-x * c["TENTACLE_TRAIL_SCALE"], -m, m)
+
+
+def test_organism_wind_trail_and_weather_source():
+    c = gd_constants("src/floating_organism.gd")
+    assert (c["TENTACLE_SWAY"], c["TENTACLE_TRAIL_SCALE"], c["TENTACLE_TRAIL_MAX"]) == (0.14, 0.048, 0.58)
+    assert (c["WEATHER_HORIZ_RESPONSE"], c["WEATHER_VERT_RESPONSE"]) == (1.1, 1.0)
+    assert (c["WEATHER_MAX_HORIZ_M"], c["WEATHER_MAX_VERT_M"], c["WEATHER_FOLLOW_RATE"]) == (12.0, 10.0, 0.9)
+    rx, rz = wind_trail_angles(c, 8.0, 0.0)
+    assert rz < -0.25 and rx == 0.0
+    # Floater e trawler reali: scia di ~13-25 gradi (trawler piu' lento 4.66 m/s -> 12.8 gradi).
+    for vx in (4.66, 8.91):
+        assert 12.5 <= math.degrees(-wind_trail_angles(c, vx, 0.0)[1]) <= 25.0, vx
+    assert wind_trail_angles(c, 1e6, -1e6) == (-0.58, -0.58)
+    assert wind_trail_angles(c, float("nan"), float("inf")) == (0.0, 0.0)
+    text = read("src/floating_organism.gd")
+    for sig in ("static func wind_trail_angles(drift_xz: Vector2) -> Vector2", "func set_pilot_docked(docked: bool) -> void",
+                "var has_docked_pilot: bool = false", "var _wrap_shift_x: float = 0.0",
+                'const WeatherSystemScript := preload("res://src/weather_system.gd")'):
+        assert sig in text, sig
+    mot = func_body(text, "_update_motion")
+    for k in ("if not has_docked_pilot:", "EcosystemModelScript.corridor_wrap_shift(raw_pos.x - _member_offset.x)",
+              "_weather.sample_flow(base_pos + _weather_offset, alt_km, _time)", "WEATHER_MAX_HORIZ_M",
+              "clampf(delta * WEATHER_FOLLOW_RATE, 0.0, 1.0)", "_weather_vel = (_weather_offset - old) / delta"):
+        assert k in mot, k
+    proc = func_body(text, "_process")
+    assert "wind_trail_angles(flat)" in proc and "0.8 + flat.length() * 0.12" in proc
+    assert "trail.y + cos(ph * 0.7) * TENTACLE_SWAY" in proc
+    assert "_weather_vel" in func_body(text, "get_drift_velocity")
+
+
+def test_player_relative_dock_speed_source():
+    text = read("src/player_controller.gd")
+    assert "static func relative_approach_speed(pilot_vel: Vector3, station: Node3D) -> float" in text
+    rel = func_body(text, "relative_approach_speed")
+    assert 'has_method("get_drift_velocity")' in rel and "(v - (drift as Vector3)).length()" in rel
+    assert "relative_approach_speed(pre_slide_vel, pad_zone_station) < DOCK_MAX_SPEED" in func_body(text, "_process_flying")
+    assert "relative_approach_speed(velocity, station) < DOCK_MAX_SPEED" in func_body(text, "on_pad_entered")
+    assert "velocity.length() < DOCK_MAX_SPEED" not in text
+    assert "_set_station_pilot_docked(station, true)" in func_body(text, "dock_at")
+    assert "_set_station_pilot_docked(station, false)" in func_body(text, "launch")
+    for fn in ("_die", "respawn"):
+        assert "_set_station_pilot_docked(current_station, false)" in func_body(text, fn), fn
+    # Esempio della SPEC: pilota a 20 m/s e floater a 8 m/s su +X -> 12 m/s < 18.
+    assert math.dist((20.0, 0.0, 0.0), (8.0, 0.0, 0.0)) == 12.0 < gd_constants("src/player_controller.gd")["DOCK_MAX_SPEED"]
+
+
+# --- Quadranti della tuta e collisioni strutturali -----------------------------------
+
+def suit_gauge_layout(c):
+    r = c["SUIT_DIAL_RADIUS"]
+    centers = [(c["SUIT_COL_LEFT_X"], c["SUIT_ROW1_Y"]), (c["SUIT_COL_RIGHT_X"], c["SUIT_ROW1_Y"]),
+               (c["SUIT_COL_LEFT_X"], c["SUIT_ROW2_Y"]), (c["SUIT_COL_RIGHT_X"], c["SUIT_ROW2_Y"])]
+    outer = r + c["SUIT_DIAL_BEZEL"]
+    return [(x - outer, y - outer, x + outer, y + outer) for x, y in centers]
+
+
+def _rect_overlap(a, b):
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def test_suit_gauges_layout():
+    c = gd_constants("src/cockpit_dashboard.gd")
+    assert (c["SUIT_DIAL_RADIUS"], c["SUIT_ROW1_Y"], c["SUIT_ROW2_Y"]) == (31.0, 332.0, 414.0)
+    assert (c["SUIT_COL_LEFT_X"], c["SUIT_COL_RIGHT_X"]) == (84.0, 236.0)
+    text = read("src/cockpit_dashboard.gd")
+    assert "const BALLOON_PLAQUE_RECT: Rect2 = Rect2(18.0, 452.0, 284.0, 20.0)" in text
+    assert "const SUIT_PANEL_RECT: Rect2 = Rect2(10.0, 292.0, 300.0, 184.0)" in text
+    plaque = (18.0, 452.0, 302.0, 472.0)
+    panel = (10.0, 292.0, 310.0, 476.0)
+    rects = suit_gauge_layout(c)
+    for r in rects:
+        assert r[0] >= panel[0] and r[1] >= panel[1] and r[2] <= panel[2] and r[3] <= panel[3], r
+        assert r[1] > 286.0 and not _rect_overlap(r, plaque), r
+    for i in range(4):
+        for j in range(i + 1, 4):
+            assert not _rect_overlap(rects[i], rects[j]), (i, j)
+    assert plaque[3] <= 484.0 and panel[3] <= 484.0
+
+
+def balloon_status(oxygen, stored):
+    if stored == stored and stored > 0.0:
+        return "PALLONE: ATTIVO +%.0f%% O2" % stored
+    if oxygen == oxygen and oxygen >= 16.0:
+        return "PALLONE: PRONTO"
+    return "PALLONE: O2 SCARSO"
+
+
+@pytest.mark.parametrize("oxy,stored,text", [(60.0, 15.0, "PALLONE: ATTIVO +15% O2"), (60.0, 0.0, "PALLONE: PRONTO"),
+                                             (16.0, 0.0, "PALLONE: PRONTO"), (15.9, 0.0, "PALLONE: O2 SCARSO"),
+                                             (float("nan"), float("nan"), "PALLONE: O2 SCARSO")])
+def test_balloon_status_text_replica(oxy, stored, text):
+    assert balloon_status(oxy, stored) == text
+
+
+def test_suit_gauge_specs_source():
+    body = func_body(read("src/cockpit_dashboard.gd"), "suit_gauge_specs")
+    assert "clampf((oxygen + balloon_stored_o2) / 100.0, oxy_ratio, 1.0) if balloon_stored_o2 > 0.0 else 0.0" in body
+    assert '"tick_ratio": 0.16' in body and '"tick_ratio": 0.50' in body
+    assert "ALERT_RED if energy <= 10.0 else (AMBER if energy < 25.0 else ENERGY_BLUE)" in body
+    assert "ALERT_RED if oxygen < 20.0 else OXYGEN_GREEN" in body
+    assert "ALERT_RED if suit_heat > 75.0 else (AMBER if suit_heat > 50.0 else OK_GREEN)" in body
+    assert "ALERT_RED if acid_wear > 75.0 else ACID_YELLOW" in body
+    dial = func_body(read("src/cockpit_dashboard.gd"), "_draw_suit_dial")
+    assert "BALLOON_GOLD" in dial and "GAUGE_SWEEP_DEG" in dial and "Color.WHITE" in dial
+
+
+def rebound(c, pv, ov, n, bio):
+    pv = pv if all(math.isfinite(x) for x in pv) else (0.0, 0.0, 0.0)
+    ov = ov if all(math.isfinite(x) for x in ov) else (0.0, 0.0, 0.0)
+    ln = math.sqrt(sum(x * x for x in n)) if all(math.isfinite(x) for x in n) else 0.0
+    n = tuple(x / ln for x in n) if ln > 1e-3 else (0.0, 1.0, 0.0)
+    rel = vsub(pv, ov)
+    vn = sum(a * b for a, b in zip(rel, n))
+    closing = max(-vn, 0.0)
+    if closing <= 0.0:
+        return pv, 0.0, 0.0
+    tang = vsub(rel, vmul(n, vn))
+    e = c["RESTITUTION_BIO"] if bio else c["RESTITUTION_RIGID"]
+    out = vadd(vmul(tang, c["TANGENT_RETENTION"]), vmul(n, max(closing * e, c["IMPACT_MIN_PUSH_MS"])))
+    return vadd(ov, out), closing, closing * (c["IMPACT_BIO_MULT"] if bio else 1.0)
+
+
+def test_collision_rebound_replica():
+    c = gd_constants("src/player_controller.gd")
+    assert (c["IMPACT_COOLDOWN_S"], c["RESTITUTION_RIGID"], c["RESTITUTION_BIO"]) == (0.45, 0.35, 0.52)
+    assert (c["TANGENT_RETENTION"], c["IMPACT_MIN_PUSH_MS"], c["IMPACT_BIO_MULT"]) == (0.72, 3.5, 0.65)
+    v, cl, eff = rebound(c, (0.0, 0.0, -20.0), (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), False)
+    assert cl == 20.0 and eff == 20.0 and v[2] == pytest.approx(7.0)
+    v, cl, eff = rebound(c, (0.0, 0.0, -20.0), (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), True)
+    assert eff == pytest.approx(13.0) and v[2] == pytest.approx(10.4)
+    v, cl, eff = rebound(c, (10.0, 0.0, -2.0), (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), False)
+    assert v == pytest.approx((7.2, 0.0, 3.5))
+    v, cl, eff = rebound(c, (8.0, 0.0, 0.0), (8.0, 0.0, 0.0), (-1.0, 0.0, 0.0), True)
+    assert cl == 0.0 and v == (8.0, 0.0, 0.0)
+    v, cl, eff = rebound(c, (float("nan"),) * 3, (float("inf"),) * 3, (float("nan"),) * 3, True)
+    assert all(math.isfinite(x) for x in v) and math.isfinite(eff)
+    text = read("src/player_controller.gd")
+    assert "static func compute_collision_rebound(pilot_vel: Vector3, obstacle_vel: Vector3, normal: Vector3, is_biological: bool) -> Dictionary" in text
+    assert "signal collided(impact_speed: float, severity: float, obstacle_name: String)" in text
+
+
+def apply_impact(c, suit, speed):
+    if suit["status"] != "ALIVE" or speed != speed or speed < c["IMPACT_SAFE_SPEED_MS"]:
+        return {"damaged": False, "severity": 0.0, "lethal": False}
+    if speed >= c["IMPACT_LETHAL_SPEED_MS"]:
+        suit["acid_wear"], suit["status"] = 100.0, "IMPACT"
+        return {"damaged": True, "severity": 1.0, "lethal": True}
+    sev = clamp((speed - 6.0) / 32.0, 0.0, 1.0)
+    lerp = lambda a, b, t: a + (b - a) * t
+    suit["acid_wear"] = min(suit["acid_wear"] + lerp(c["IMPACT_WEAR_MIN"], c["IMPACT_WEAR_MAX"], sev), 100.0)
+    suit["oxygen"] = max(suit["oxygen"] - lerp(c["IMPACT_O2_LOSS_MIN"], c["IMPACT_O2_LOSS_MAX"], sev), 0.0)
+    suit["energy"] = max(suit["energy"] - lerp(c["IMPACT_ENERGY_LOSS_MIN"], c["IMPACT_ENERGY_LOSS_MAX"], sev), 0.0)
+    if suit["oxygen"] <= 0.0:
+        suit["status"] = "HYPOXIA"
+    elif suit["acid_wear"] >= 100.0 and sev >= 0.65:
+        suit["status"] = "IMPACT"
+    return {"damaged": True, "severity": sev, "lethal": suit["status"] != "ALIVE"}
+
+
+def test_suit_apply_impact_replica():
+    c = gd_constants("src/suit_systems.gd")
+    assert (c["IMPACT_SAFE_SPEED_MS"], c["IMPACT_LETHAL_SPEED_MS"]) == (6.0, 38.0)
+    assert (c["IMPACT_WEAR_MIN"], c["IMPACT_WEAR_MAX"]) == (8.0, 55.0)
+    assert (c["IMPACT_O2_LOSS_MIN"], c["IMPACT_O2_LOSS_MAX"]) == (3.0, 22.0)
+    assert (c["IMPACT_ENERGY_LOSS_MIN"], c["IMPACT_ENERGY_LOSS_MAX"]) == (2.0, 15.0)
+    fresh = lambda: {"energy": 100.0, "oxygen": 100.0, "acid_wear": 0.0, "status": "ALIVE"}
+    s1 = fresh()
+    assert not apply_impact(c, s1, 5.9)["damaged"] and s1 == fresh()
+    s2 = fresh()
+    r = apply_impact(c, s2, 20.0)
+    assert r["damaged"] and not r["lethal"] and s2["status"] == "ALIVE"
+    assert s2["acid_wear"] > 20.0 and s2["oxygen"] < 100.0 and s2["energy"] < 100.0
+    s3 = fresh()
+    assert apply_impact(c, s3, 38.0)["lethal"] and s3["status"] == "IMPACT"
+    s4 = fresh()
+    assert not apply_impact(c, s4, 40.0 * 0.65)["lethal"], "membrana: 40 m/s di chiusura non letali"
+    text = read("src/suit_systems.gd")
+    assert "func apply_impact(effective_speed_ms: float) -> Dictionary" in text
+    assert '"IMPACT"' in func_body(text, "status_name")
+    assert "Status.IMPACT" in func_body(text, "kill")
+
+
+def test_impact_audio_hud_main_source():
+    a = gd_constants("src/procedural_audio.gd")
+    assert (a["IMPACT_DURATION_S"], a["IMPACT_MAX_AMP"]) == (0.22, 0.28)
+    assert (a["IMPACT_FREQ_START_HZ"], a["IMPACT_FREQ_END_HZ"]) == (90.0, 42.0) and a["IMPACT_NOISE_CUTOFF_HZ"] <= 300.0
+    text = read("src/procedural_audio.gd")
+    assert "func trigger_impact(severity: float) -> void" in text and "func is_impact_active() -> bool" in text
+    trig = func_body(text, "trigger_impact")
+    assert "is_nan(severity) or severity <= 0.0" in trig and "clampf(severity, 0.15, 1.0)" in trig
+    assert "impact_envelope(_impact_age) * IMPACT_MAX_AMP * _impact_level" in func_body(text, "synthesize_buffer")
+    hud = read("src/hud_controller.gd")
+    assert '"IMPACT": "IMPATTO STRUTTURALE\\nCollisione violenta: cedimento della tuta pressurizzata."' in hud
+    main = read("src/main.gd")
+    assert 'player.connect("collided", _on_player_collided)' in main
+    assert 'audio.call("trigger_impact", severity)' in func_body(main, "_on_player_collided")
+
+
+def test_player_collision_flow_source():
+    text = read("src/player_controller.gd")
+    fly = func_body(text, "_process_flying")
+    i_pre, i_slide = fly.index("var pre_slide_vel := velocity"), fly.index("move_and_slide()")
+    i_dock, i_col = fly.index("dock_at(pad_zone_station)"), fly.index("_resolve_collisions(pre_slide_vel)")
+    assert i_pre < i_slide < i_dock < i_col, "attracco morbido prima degli urti"
+    assert "return" in fly[i_dock:i_col]
+    res = func_body(text, "_resolve_collisions")
+    for k in ("get_slide_collision_count()", "compute_collision_rebound(pre_slide_vel, obstacle_vel, col.get_normal(), bio)",
+              "_impact_cooldown > 0.0 or eff < SuitSystemsScript.IMPACT_SAFE_SPEED_MS", "suit.apply_impact(eff)",
+              "_impact_cooldown = IMPACT_COOLDOWN_S", "collided.emit(", "hud_message.emit("):
+        assert k in res, k
+    assert "_impact_cooldown = LAUNCH_IMPACT_COOLDOWN_S" in func_body(text, "launch")
+    assert gd_constants("src/player_controller.gd")["LAUNCH_IMPACT_COOLDOWN_S"] == 0.25
+
+
+# Forme di HullBody degli habitat (replica della SPEC): (tipo, dimensioni, posizione, ruotata su Z).
+HULL_SHAPES = {
+    "frontier_aerostat": [("capsule", (13.0, 52.0), (-24.0, 26.0, 0.0), True), ("box", (18.0, 5.0, 8.0), (-22.0, 2.0, 0.0), False),
+                          ("cylinder", (1.6, 4.5), (-18.0, 16.0, -17.5), True), ("cylinder", (1.6, 4.5), (-18.0, 16.0, 17.5), True)],
+    "bio_trawler": [("sphere", (15.0,), (-22.0, 22.0, 0.0), False), ("sphere", (10.5,), (-36.0, 18.0, 14.0), False),
+                    ("sphere", (11.5,), (-34.0, 20.0, -15.0), False), ("sphere", (8.0,), (-8.0, 24.0, -10.0), False),
+                    ("capsule", (5.8, 20.0), (-22.0, 4.0, 0.0), True)],
+    "colony_relay": [("cylinder", (7.5, 11.0), (-26.0, 10.5, 0.0), False), ("sphere", (9.5,), (-26.0, 20.5, 0.0), False)],
+    "colony_aerostat": [("capsule", (18.0, 74.0), (-34.0, 30.0, 0.0), True), ("cylinder", (14.5, 10.5), (-34.0, 4.5, 0.0), False),
+                        ("cylinder", (2.0, 6.5), (2.0, 24.0, -10.0), True), ("cylinder", (2.0, 6.5), (2.0, 24.0, 10.0), True)],
+}
+
+
+def _inside(kind, dims, local):
+    x, y, z = local
+    if kind == "sphere":
+        return x * x + y * y + z * z <= dims[0] ** 2
+    if kind == "box":
+        return abs(x) <= dims[0] / 2 and abs(y) <= dims[1] / 2 and abs(z) <= dims[2] / 2
+    if kind == "cylinder":
+        return x * x + z * z <= dims[0] ** 2 and abs(y) <= dims[1] / 2
+    seg = max(dims[1] / 2 - dims[0], 0.0)
+    return x * x + (y - clamp(y, -seg, seg)) ** 2 + z * z <= dims[0] ** 2
+
+
+@pytest.mark.parametrize("style", sorted(HULL_SHAPES))
+def test_habitat_hull_keeps_pad_clear(style):
+    shapes = HULL_SHAPES[style] + [("box", (2.2, 3.6, 8.4), (12.2, 1.0, 0.0), False)]
+    for iy in range(12):
+        y = -0.5 + 11.5 * iy / 11
+        for ir in range(8):
+            r = 10.5 * ir / 7
+            for ia in range(32):
+                a = 2 * math.pi * ia / 32
+                p = (math.cos(a) * r, y, math.sin(a) * r)
+                for kind, dims, pos, rotz in shapes:
+                    d = vsub(p, pos)
+                    if rotz:  # rotazione di 90 gradi su Z: asse locale Y lungo X del mondo
+                        d = (d[1], -d[0], d[2])
+                    assert not _inside(kind, dims, d), (style, kind, pos, p)
+
+
+def test_hull_source_unscaled():
+    hab = read("src/habitat_station.gd")
+    hull = func_body(hab, "_build_hull")
+    assert 'hull.name = "HullBody"' in hull and "StaticBody3D.new()" in hull
+    for k in ("_capsule_shape(13.0, 52.0)", "_sphere_shape(15.0)", "_cylinder_shape(7.5, 11.0)", "_capsule_shape(18.0, 74.0)",
+              "_box_shape(Vector3(2.2, 3.6, 8.4))", "Vector2(pos.x, pos.z).length() - reach > PAD_CLEAR_RADIUS"):
+        assert k in hull, k
+    org = read("src/floating_organism.gd")
+    ohull = func_body(org, "_build_hull")
+    assert 'hull.name = "HullBody"' in ohull and "crown_top_y - CROWN_BODY_THICKNESS - 0.05" in ohull
+    assert "radius_m * 0.90" in ohull and "radius_m * 0.62" in ohull and "radius_m * 0.36" in ohull
+    for body in (hull, func_body(hab, "_add_hull_shape"), ohull, func_body(org, "_add_hull_shape")):
+        assert ".scale" not in body, "forme fisiche mai scalate"
+
+
+# --------------------------------------------------------------------------------
+# 12b. Fase 1: effetti di volo, visore, strumenti, target, menu pausa
+# --------------------------------------------------------------------------------
+
+def trail_intensity(c, airspeed, roll_abs, density, flying):
+    """Replica di FlightEffects.compute_trail_intensity."""
+    if not flying:
+        return 0.0
+    for v in (airspeed, roll_abs, density):
+        if math.isnan(v) or math.isinf(v):
+            return 0.0
+    speed_k = clamp((airspeed - c["TRAIL_SPEED_MIN_MS"]) / (c["TRAIL_SPEED_FULL_MS"] - c["TRAIL_SPEED_MIN_MS"]), 0.0, 1.0)
+    turn_k = clamp(roll_abs, 0.0, 1.0) * c["TRAIL_TURN_WEIGHT"]
+    return clamp((speed_k + turn_k) * clamp(density, 0.15, 1.4), 0.0, 1.0)
+
+
+def test_phase1_input_keys():
+    text = read("project.godot")
+    for action, code in (("cycle_target", 4194306), ("pause", 4194305)):
+        m = re.search(r"^%s=\{(.*?)^\}" % action, text, re.M | re.S)
+        assert m and '"physical_keycode":%d' % code in m.group(1), "%s: tasto errato" % action
+    main = read("src/main.gd")
+    assert re.search(r'"cycle_target":\s*\[KEY_TAB\]', main)
+    assert re.search(r'"pause":\s*\[KEY_ESCAPE\]', main)
+
+
+def test_flight_effects_constants_and_structure():
+    c = gd_constants("src/flight_effects.gd")
+    assert c["TRAIL_MAX_POINTS"] == 28.0 and c["TRAIL_MIN_DIST_M"] == 0.45
+    assert c["TRAIL_HALF_WIDTH_M"] == 0.14
+    assert c["TRAIL_SPEED_MIN_MS"] == 24.0 and c["TRAIL_SPEED_FULL_MS"] == 52.0
+    assert c["TRAIL_TURN_WEIGHT"] == 0.45 and c["PLUME_THRUST_MIN"] == 0.05
+    text = read("src/flight_effects.gd")
+    for sig in ("func configure(left_tip: Node3D, right_tip: Node3D, engine_node: Node3D) -> void",
+                "func update_effects(delta: float, data: Dictionary) -> void",
+                "func clear_trails() -> void",
+                "static func compute_trail_intensity(airspeed: float, roll_abs: float, density_factor: float, flying: bool) -> float"):
+        assert sig in text, sig
+    assert "top_level = true" in text and "ImmediateMesh.new()" in text
+    assert "PRIMITIVE_TRIANGLE_STRIP" in text
+    assert "SHADOW_CASTING_SETTING_OFF" in text
+    player = read("src/player_controller.gd")
+    for fn in ("dock_at", "respawn"):
+        assert "clear_trails()" in func_body(player, fn), "%s non pulisce le scie" % fn
+
+
+def test_trail_intensity_replica():
+    c = gd_constants("src/flight_effects.gd")
+    assert trail_intensity(c, 70.0, 1.0, 1.0, False) == 0.0
+    assert trail_intensity(c, 20.0, 0.0, 1.0, True) == 0.0
+    slow = trail_intensity(c, 30.0, 0.0, 1.0, True)
+    fast = trail_intensity(c, 45.0, 0.0, 1.0, True)
+    turn = trail_intensity(c, 45.0, 0.8, 1.0, True)
+    assert 0.0 < slow < fast < turn <= 1.0
+    assert trail_intensity(c, 30.0, 0.0, 0.3, True) < slow
+    assert trail_intensity(c, 500.0, 5.0, 5.0, True) == 1.0
+    assert trail_intensity(c, 38.0, 0.0, 1.0, True) == pytest.approx(0.5)
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        assert trail_intensity(c, bad, 0.5, 1.0, True) == 0.0
+        assert trail_intensity(c, 40.0, bad, 1.0, True) == 0.0
+        assert trail_intensity(c, 40.0, 0.5, bad, True) == 0.0
+
+
+def visor_state(c, state=1, heat=0.0, acid=0.0, oxygen=100.0, flash=0.0, t=0.0):
+    """Replica di VisorOverlay.compute_visor_state."""
+    h = 0.0
+    if heat > c["HEAT_START_PCT"]:
+        h = clamp((heat - c["HEAT_START_PCT"]) / (c["HEAT_FULL_PCT"] - c["HEAT_START_PCT"]), 0.0, 1.0)
+        h *= 0.85 + 0.15 * math.sin(t * c["HEAT_PULSE_SPEED"])
+    a = 0.0
+    if state == 1 and acid > c["ACID_START"]:
+        a = clamp((acid - c["ACID_START"]) / c["ACID_SPAN"], 0.0, 1.0)
+    hy = 0.0
+    if state != 0 and oxygen < c["HYPOXIA_START_PCT"]:
+        hy = clamp((c["HYPOXIA_START_PCT"] - oxygen) / c["HYPOXIA_START_PCT"], 0.0, 1.0)
+    return {"heat": clamp(h, 0.0, 1.0), "acid": a, "hypoxia": hy, "flash": clamp(flash, 0.0, 1.0)}
+
+
+def test_visor_constants_and_source():
+    c = gd_constants("src/visor_overlay.gd")
+    assert (c["HEAT_START_PCT"], c["HEAT_FULL_PCT"], c["HYPOXIA_START_PCT"], c["ACID_START"], c["ACID_SPAN"]) == \
+        (50.0, 95.0, 20.0, 0.4, 0.55)
+    assert c["HEAT_PULSE_SPEED"] == 6.0
+    text = read("src/visor_overlay.gd")
+    assert 'preload("res://shaders/visor_effects.gdshader")' in text
+    assert "static func compute_visor_state(data: Dictionary, time_s: float) -> Dictionary" in text
+    assert "0.85 + 0.15 * sin(t * HEAT_PULSE_SPEED)" in text
+    assert text.count("MOUSE_FILTER_IGNORE") >= 2, "visore e ColorRect devono ignorare il mouse"
+
+
+def test_visor_state_replica():
+    c = gd_constants("src/visor_overlay.gd")
+    calm = visor_state(c, heat=10.0, acid=0.2, oxygen=90.0)
+    assert all(v == 0.0 for v in calm.values())
+    assert visor_state(c, heat=50.0)["heat"] == 0.0
+    h70, h95 = visor_state(c, heat=70.0)["heat"], visor_state(c, heat=95.0)["heat"]
+    assert 0.0 < h70 < h95 <= 1.0
+    assert visor_state(c, heat=95.0, t=math.pi / 12.0)["heat"] == pytest.approx(1.0)
+    assert visor_state(c, state=1, acid=0.8)["acid"] == pytest.approx(0.4 / 0.55)
+    assert visor_state(c, state=0, acid=0.8)["acid"] == 0.0
+    assert visor_state(c, state=2, acid=0.8)["acid"] == 0.0
+    assert visor_state(c, state=1, oxygen=10.0)["hypoxia"] == pytest.approx(0.5)
+    assert visor_state(c, state=0, oxygen=10.0)["hypoxia"] == 0.0
+    assert visor_state(c, state=1, oxygen=20.0)["hypoxia"] == 0.0
+    assert visor_state(c, flash=7.0)["flash"] == 1.0
+    for t in (0.0, 0.3, 1.7, 100.0):
+        for v in visor_state(c, heat=200.0, acid=5.0, oxygen=-50.0, flash=0.5, t=t).values():
+            assert 0.0 <= v <= 1.0
+
+
+def test_visor_shader_static():
+    text = read("shaders/visor_effects.gdshader")
+    assert text.startswith("shader_type canvas_item;")
+    for u in ("heat_intensity", "acid_intensity", "hypoxia_intensity", "flash_intensity"):
+        assert re.search(r"uniform float %s\s*:\s*hint_range\(0\.0, 1\.0\)\s*=\s*0\.0;" % u, text), u
+    assert re.search(r"uniform float time_s\b", text)
+    assert "sampler2D" not in text and "texture(" not in text, "il visore deve essere procedurale"
+    assert "void fragment()" in text and "COLOR" in text
+    assert text.count("{") == text.count("}")
+
+
+def test_flight_instruments_constants_and_source():
+    c = gd_constants("src/flight_instruments.gd")
+    assert c["OPTIMAL_CLIMB_MIN_DEG"] == 8.0 and c["OPTIMAL_CLIMB_MAX_DEG"] == 15.0
+    assert c["STALL_AOA_DEG"] == 19.5 and c["VARIO_RANGE_MS"] == 15.0
+    text = read("src/flight_instruments.gd")
+    assert "const INSTRUMENT_SIZE: Vector2 = Vector2(200.0, 160.0)" in text
+    assert "static func normalized_vario(vertical_speed_ms: float) -> float" in text
+    assert "static func is_in_optimal_climb(pitch_deg_val: float, aoa_deg_val: float) -> bool" in text
+    assert "func _draw()" in text
+    body = func_body(text, "is_aoa_alarm")
+    assert "is_stalled_aoa" in body and "STALL_AOA_DEG" in body
+
+
+def test_vario_and_optimal_climb_replica():
+    c = gd_constants("src/flight_instruments.gd")
+
+    def vario(v):
+        if math.isnan(v) or math.isinf(v):
+            return 0.0
+        return clamp(v / c["VARIO_RANGE_MS"], -1.0, 1.0)
+
+    def optimal(p, a):
+        return c["OPTIMAL_CLIMB_MIN_DEG"] <= p <= c["OPTIMAL_CLIMB_MAX_DEG"] and abs(a) < c["STALL_AOA_DEG"]
+
+    assert vario(7.5) == 0.5 and vario(-30.0) == -1.0 and vario(99.0) == 1.0
+    assert vario(float("nan")) == 0.0 and vario(float("inf")) == 0.0
+    assert optimal(8.0, 5.0) and optimal(15.0, 19.4)
+    assert not optimal(7.9, 5.0) and not optimal(15.1, 5.0) and not optimal(10.0, 19.5)
+    assert not optimal(10.0, -20.0)
+
+
+def test_pause_menu_source():
+    text = read("src/pause_menu.gd")
+    assert "signal resume_requested" in text
+    for fn in ("setup_audio", "set_paused", "toggle_paused", "record_telemetry", "record_landing",
+               "reset_stats", "format_stats"):
+        assert "func %s(" % fn in text, fn
+    init = func_body(text, "_init")
+    assert "PROCESS_MODE_ALWAYS" in init and "visible = false" in init
+    body = func_body(text, "set_paused")
+    assert "if is_inside_tree():" in body and "get_tree().paused = paused" in body
+    assert "format_stats()" in body and "MOUSE_FILTER_STOP" in body
+    assert "volume_slider.min_value = 0.0" in text and "volume_slider.max_value = 1.0" in text
+    assert "volume_slider.step = 0.05" in text
+    assert '"set_master_volume"' in text and '"set_muted"' in text
+    assert '"Audio: ATTIVO"' in text and '"Audio: MUTO"' in text
+    for key in ("min_alt_km", "max_alt_km", "distance_flown_m", "flight_time_s", "landings_total",
+                "landings_habitat", "landings_trawler", "landings_floater"):
+        assert '"%s"' % key in func_body(text, "reset_stats"), key
+    rec = func_body(text, "record_telemetry")
+    assert "STATE_FLYING" in rec and "MAX_STEP_JUMP_M" in rec and "is_finite()" in rec
+
+
+def test_pause_stats_replica():
+    """Replica di record_telemetry: distanza solo in volo, salti di respawn esclusi."""
+    jump = gd_constants("src/pause_menu.gd")["MAX_STEP_JUMP_M"]
+    stats = {"min": float("inf"), "max": float("-inf"), "dist": 0.0, "time": 0.0}
+    last = [None]
+
+    def rec(state, alt, pos, dt):
+        stats["min"] = min(stats["min"], alt)
+        stats["max"] = max(stats["max"], alt)
+        if state != 1:
+            last[0] = None
+            return
+        stats["time"] += dt
+        if last[0] is not None:
+            step = vlen(vsub(pos, last[0]))
+            if step < jump:
+                stats["dist"] += step
+        last[0] = pos
+
+    rec(0, 52.0, (0.0, 0.0, 0.0), 0.5)
+    rec(1, 52.1, (0.0, 0.0, 0.0), 0.5)
+    rec(1, 52.3, (30.0, 0.0, 40.0), 0.5)
+    rec(1, 51.0, (5000.0, 0.0, 0.0), 0.5)   # respawn: salto escluso
+    rec(0, 51.0, (5000.0, 0.0, 0.0), 0.5)
+    assert stats["dist"] == pytest.approx(50.0)
+    assert stats["time"] == pytest.approx(1.5)
+    assert (stats["min"], stats["max"]) == (51.0, 52.3)
+
+
+def test_procedural_audio_volume_and_mute():
+    text = read("src/procedural_audio.gd")
+    vol = func_body(text, "set_master_volume")
+    assert "is_nan(volume)" in vol and "clampf(volume, 0.0, 1.0)" in vol
+    assert "enabled = not muted" in func_body(text, "set_muted")
+
+
+def test_radar_selected_target():
+    text = read("src/radar_minimap.gd")
+    assert "var last_selected_blip: Dictionary = {}" in text
+    body = func_body(text, "update_radar")
+    for key in ('"offset"', '"clamped"', '"name"'):
+        assert key in body, key
+    assert "last_selected_blip" in func_body(text, "_draw")
+
+
+def test_hud_phase1_wiring():
+    text = read("src/hud_controller.gd")
+    for decl in ("var nav_targets: Array = []", "var selected_target_index: int = -1",
+                 "func get_selected_target() -> Node3D", "func cycle_target() -> Node3D",
+                 "func _unhandled_input(event: InputEvent) -> void", "func setup_audio("):
+        assert decl in text, decl
+    assert "NAV_FLOATER_MIN_RADIUS_M: float = 15.0" in text
+    inp = func_body(text, "_unhandled_input")
+    assert '"pause"' in inp and '"cycle_target"' in inp
+    build = func_body(text, "_build")
+    assert "set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)" in build
+    # Il visore e' il primo figlio (dietro i pannelli), il menu pausa l'ultimo.
+    assert build.index("VisorOverlayScript.new()") < build.index("CockpitDashboardScript.new()")
+    assert build.rindex("PauseMenuScript.new()") > build.index("CockpitDashboardScript.new()")
+    assert "TAB target" in text and "ESC pausa" in text
+    on = func_body(text, "on_telemetry")
+    for call in ("update_from_telemetry", "record_telemetry"):
+        assert call in on, call
+
+
+def test_player_phase1_telemetry_keys():
+    text = read("src/player_controller.gd")
+    for key in ('"pitch_deg"', '"roll_deg"', '"roll_input"', '"decon_active"'):
+        assert key in text, key
+    assert 'preload("res://src/flight_effects.gd")' in text
+    assert "flight_effects.update_effects(" in text
+    for node in ('"WingTipLeft"', '"WingTipRight"', '"PlumeOrigin"'):
+        assert node in text, node
+    decon = func_body(text, "is_decon_active")
+    assert "acid_repair" in decon and "0.5" in decon
+
+
+def test_main_phase1_wiring():
+    text = read("src/main.gd")
+    assert 'hud.call("setup_audio", audio)' in text
+    assert 'player.connect("docked", _on_player_docked)' in text
+    assert '"record_landing"' in func_body(text, "_on_player_docked")
+
+
+def hud_rects(vp):
+    text = read("src/hud_controller.gd")
+    placed = re.findall(r"_place\((\w+), Control\.(\w+), ([-0-9.]+), ([-0-9.]+), ([-0-9.]+), ([-0-9.]+)\)", text)
+    return {name: anchored_rect(preset, [float(o) for o in offs], vp) for name, preset, *offs in placed}
+
+
+def rects_overlap(a, b):
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+@pytest.mark.parametrize("vp", [(1280.0, 720.0), (1600.0, 900.0), (1920.0, 1080.0)])
+def test_hud_unified_layout_no_overlap(vp):
+    r = hud_rects(vp)
+    names = ["cockpit_dashboard", "radar_minimap", "_compass_label", "_target_label", "_alarm_label",
+             "_message_label", "_hint_label"]
+    for name in names:
+        assert name in r, "%s non posizionato con _place()" % name
+        x0, y0, x1, y1 = r[name]
+        assert 0.0 <= x0 < x1 <= vp[0] and 0.0 <= y0 < y1 <= vp[1], "%s fuori schermo a %s" % (name, vp)
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            assert not rects_overlap(r[a], r[b]), "%s e %s si sovrappongono a %s" % (a, b, vp)
+    d = r["cockpit_dashboard"]
+    assert (d[2] - d[0], d[3] - d[1]) == (320.0, 484.0), "CockpitDashboard deve essere 320x484"
+
+
+def test_hud_without_legacy_panels():
+    text = strip_comments(read("src/hud_controller.gd"))
+    for legacy in ("TelemetryPanel", "BarsPanel", "telemetry_panel", "bars_panel", "flight_instruments",
+                   "FlightInstrumentsScript", "_telemetry_label", "ProgressBar"):
+        assert legacy not in text, legacy
+    assert 'preload("res://src/cockpit_dashboard.gd")' in text
+    assert 'cockpit_dashboard.name = "CockpitDashboard"' in text
+    assert "cockpit_dashboard.update_from_telemetry(data)" in func_body(text, "on_telemetry")
+    # flight_instruments.gd resta come libreria di helper per il cruscotto.
+    dash = read("src/cockpit_dashboard.gd")
+    for helper in ("clip_circle_halfplane(", "is_in_optimal_climb(", "normalized_vario("):
+        assert "FlightInstrumentsScript." + helper in dash, helper
+
+
+# --- Cruscotto grafico unificato -------------------------------------------------
+
+DASH_BANDS = [("LETHAL_HEAT", 40.0, 44.0), ("DEEPS", 44.0, 49.0), ("TEMPERATE", 49.0, 59.0),
+              ("HIGH_COLONY", 59.0, 63.8), ("RAREFACTION", 63.8, 70.0)]
+
+
+def dash_zone(alt):
+    """Replica di CockpitDashboard.zone_name_for_altitude."""
+    a = 40.0 if alt != alt else alt
+    for name, _lo, hi in DASH_BANDS:
+        if a < hi:
+            return name
+    return DASH_BANDS[-1][0]
+
+
+def dash_ratio(alt):
+    if alt != alt:
+        return 0.0
+    return clamp((alt - 40.0) / 30.0, 0.0, 1.0)
+
+
+def test_cockpit_dashboard_source():
+    text = read("src/cockpit_dashboard.gd")
+    c = gd_constants("src/cockpit_dashboard.gd")
+    assert "const DASHBOARD_SIZE: Vector2 = Vector2(320.0, 484.0)" in text
+    assert c["ALT_MIN_KM"] == 40.0 and c["ALT_MAX_KM"] == 70.0
+    bands = re.findall(r'\{"name": "(\w+)", "min_km": ([\d.]+), "max_km": ([\d.]+), "color": Color\(', text)
+    assert [(n, float(lo), float(hi)) for n, lo, hi in bands] == DASH_BANDS
+    for sig in ("func update_from_telemetry(data: Dictionary) -> void",
+                "static func altitude_to_ratio(alt_km_val: float) -> float",
+                "static func zone_color_for_altitude(alt_km_val: float) -> Color",
+                "static func gauge_ratio(value: float, min_val: float, max_val: float) -> float"):
+        assert sig in text, sig
+    for var in ("alt_km", "pitch_deg", "roll_deg", "vertical_speed", "aoa_deg", "is_stalled_aoa", "is_flying",
+                "airspeed", "thrust", "temp_c", "wind_speed_ms", "acid_intensity", "pressure_bar", "energy",
+                "oxygen", "balloon_stored_o2", "balloon_active", "suit_heat", "acid_wear"):
+        assert re.search(r"(?m)^var %s: " % var, text), var
+    assert "MOUSE_FILTER_IGNORE" in text
+    draw = func_body(text, "_draw")
+    for part in ("_draw_altimeter", "_draw_horizon", "_draw_vario_aoa", "_draw_gauges", "_draw_suit_gauges"):
+        assert part in draw, part
+    assert "func _draw_suit_bars" not in text and "func _draw_bar(" not in text, "vecchie barre rimosse"
+    specs = func_body(text, "suit_gauge_specs")
+    for label in ('"ENERGIA"', '"OSSIGENO"', '"CALORE TUTA"', '"USURA ACIDO"'):
+        assert label in specs, label
+    status = func_body(text, "balloon_status_text")
+    for label in ("PALLONE: ATTIVO", "PALLONE: PRONTO", "PALLONE: O2 SCARSO"):
+        assert label in status, label
+    gauges = func_body(text, "_draw_gauges")
+    for label in ('"ARIA m/s"', '"TEMP °C"', '"VENTO m/s"', "SPINTA", "ACIDO", "bar"):
+        assert label in gauges, label
+    assert c["TEMP_WARN_C"] == 80.0 and c["TEMP_LETHAL_C"] == 117.0
+
+
+@pytest.mark.parametrize("alt,zone", [(40.0, "LETHAL_HEAT"), (43.9, "LETHAL_HEAT"), (44.0, "DEEPS"), (48.9, "DEEPS"),
+                                      (49.0, "TEMPERATE"), (52.0, "TEMPERATE"), (59.0, "HIGH_COLONY"),
+                                      (63.79, "HIGH_COLONY"), (63.8, "RAREFACTION"), (70.0, "RAREFACTION"),
+                                      (20.0, "LETHAL_HEAT"), (95.0, "RAREFACTION")])
+def test_dashboard_zone_bands(alt, zone):
+    assert dash_zone(alt) == zone
+    r = dash_ratio(alt)
+    assert 0.0 <= r <= 1.0
+
+
+def test_dashboard_ratio_edge_cases():
+    assert dash_ratio(40.0) == 0.0 and dash_ratio(70.0) == 1.0 and dash_ratio(55.0) == 0.5
+    assert dash_ratio(float("nan")) == 0.0 and dash_zone(float("nan")) == "LETHAL_HEAT"
+    # Bande contigue che coprono tutta la scala.
+    for (_a, _lo, hi), (_b, lo2, _hi2) in zip(DASH_BANDS, DASH_BANDS[1:]):
+        assert hi == lo2
+    assert DASH_BANDS[0][1] == 40.0 and DASH_BANDS[-1][2] == 70.0
+
+
+# --- Marker discreti ---------------------------------------------------------------
+
+def marker_alpha(dist, behind, selected):
+    """Replica di HudController.compute_marker_alpha."""
+    if selected:
+        return 0.65 if behind else 0.92
+    if behind:
+        return 0.22
+    if not math.isfinite(dist):
+        return 0.34
+    return 0.55 + (0.34 - 0.55) * clamp((dist - 150.0) / 600.0, 0.0, 1.0)
+
+
+def test_marker_alpha_replica():
+    assert marker_alpha(100.0, False, True) >= 0.90
+    assert marker_alpha(100.0, True, True) == 0.65
+    assert marker_alpha(100.0, True, False) <= 0.25
+    for d in (0.0, 150.0, 400.0, 750.0, 5000.0, float("nan"), float("inf")):
+        a = marker_alpha(d, False, False)
+        assert 0.34 <= a <= 0.55
+    assert marker_alpha(750.0, False, False) == pytest.approx(0.34)
+    assert marker_alpha(450.0, False, False) == pytest.approx(0.445)
+
+
+def test_marker_discreet_source():
+    text = read("src/hud_controller.gd")
+    assert "static func compute_marker_alpha(distance_m: float, behind: bool, is_selected: bool) -> float" in text
+    alpha = func_body(text, "compute_marker_alpha")
+    for v in ("0.65", "0.92", "0.22", "lerpf(0.55, 0.34", "is_nan(distance_m)"):
+        assert v in alpha, v
+    c = gd_constants("src/hud_controller.gd")
+    assert c["MARKER_FONT_SIZE"] == 11 and c["MARKER_SELECTED_FONT_SIZE"] == 12 and c["MARKER_OUTLINE_SIZE"] == 2
+    assert "const MARKER_OUTLINE_COLOR: Color = Color(0.0, 0.0, 0.0, 0.55)" in text
+    place = func_body(text, "_place_world_marker")
+    assert "marker.modulate.a = compute_marker_alpha(dist, behind, selected)" in place
+    assert "radar_minimap.get_global_rect()" in place and "cockpit_dashboard.get_global_rect()" in place
+    assert "behind and not selected" in place
+
+
+# --- Audio: turbina elettrica e allarme discreto -------------------------------------
+
+def alarm_env(phase, duty=0.28):
+    if phase != phase or phase < 0.0 or phase >= duty:
+        return 0.0
+    return math.sin(math.pi * phase / duty) ** 2
+
+
+def test_alarm_envelope_replica():
+    c = gd_constants("src/procedural_audio.gd")
+    duty = c["ALARM_DUTY"]
+    assert alarm_env(0.0, duty) == 0.0
+    assert alarm_env(duty / 2.0, duty) == pytest.approx(1.0)
+    assert alarm_env(duty - 1e-4, duty) < 1e-3
+    assert alarm_env(0.5, duty) == 0.0 and alarm_env(float("nan"), duty) == 0.0
+    # Variazione tra campioni contigui piccola: nessuno scatto (22050 Hz, 1.2 Hz).
+    step = c["ALARM_PULSE_HZ"] / c["MIX_RATE"]
+    worst = max(abs(alarm_env(i * step, duty) - alarm_env((i + 1) * step, duty)) for i in range(int(1.0 / step)))
+    assert worst < 0.002
+
+
+def test_soft_alarm_and_engine_source():
+    text = read("src/procedural_audio.gd")
+    env = func_body(text, "alarm_envelope")
+    assert "pow(sin(PI * phase / ALARM_DUTY), 2.0)" in env
+    sample = func_body(text, "alarm_sample")
+    assert "ALARM_MAX_AMP * env" in sample and "lerpf(ALARM_FREQ_MIN, ALARM_FREQ_MAX" in sample
+    assert "tone * 1.6" not in text, "niente hard clipping dell'allarme"
+    upd = func_body(text, "update_from_telemetry")
+    assert "in_storm" not in upd and "overheat_warning" not in upd
+    assert "ALARM_HEAT_PCT" in upd and "ALARM_OXYGEN_PCT" in upd and '"stalled"' in upd
+    c = gd_constants("src/procedural_audio.gd")
+    assert c["ALARM_HEAT_PCT"] == 65.0 and c["ALARM_OXYGEN_PCT"] == 18.0
+    synth = func_body(text, "synthesize_buffer")
+    assert "_engine_smooth += (engine_target - _engine_smooth) * engine_alpha" in synth
+    assert "clampf(ENGINE_SMOOTH_RATE * dt, 0.0, 1.0)" in synth
+    for k in ("* 0.55", "* 0.16", "* 0.08", "* 0.12", "ENGINE_MAX_AMP"):
+        assert k in synth, k
+
+
+def alarm_on(data):
+    """Replica della condizione di allarme di ProceduralAudio.update_from_telemetry."""
+    state = data.get("state", 1)
+    if state in (0, 2):
+        return False
+    return data.get("suit_heat", 0.0) >= 65.0 or data.get("stalled", False) or data.get("oxygen", 100.0) < 18.0
+
+
+def test_alarm_only_for_vital_emergencies():
+    storm = {"state": 1, "in_storm": True, "suit_heat": 20.0, "oxygen": 80.0}
+    assert not alarm_on(storm)
+    assert alarm_on(dict(storm, suit_heat=65.0))
+    assert alarm_on(dict(storm, oxygen=17.0))
+    assert alarm_on(dict(storm, stalled=True))
+    assert not alarm_on(dict(storm, suit_heat=64.9, oxygen=18.0))
+    assert not alarm_on(dict(storm, state=0, suit_heat=90.0))
+
+
+# --------------------------------------------------------------------------------
+# 12c. Tuoni realistici, fascia di quiete e nuvole 3D irregolari
+# --------------------------------------------------------------------------------
+
+def test_lightning_rarer_constants(weather_c):
+    assert weather_c["BASE_LIGHTNING_RATE"] == 0.08
+    assert weather_c["LIGHTNING_CELL_RATE_SCALE"] == 0.35
+    assert weather_c["NEAR_LIGHTNING_DIST_M"] == 220.0
+    assert weather_c["STRIKE_THRESHOLD_MIN"] == 1.15 and weather_c["STRIKE_THRESHOLD_SPAN"] == 1.70
+    # Invariati.
+    assert weather_c["DEEP_LIGHTNING_MAX_ALT_KM"] == 53.0 and weather_c["FLASH_DECAY_RATE"] == 3.2
+    assert weather_c["MAX_VERTICAL_FLOW_MS"] == 18.0 and weather_c["MAX_SWIRL_MS"] == 22.0
+
+
+def test_strike_threshold_replica(weather_c):
+    vals = [strike_threshold(weather_c, i) for i in range(64)]
+    assert all(1.15 <= v <= 2.85 for v in vals)
+    assert len({round(v, 3) for v in vals[:8]}) >= 5, "almeno 5 soglie distinte nei primi 8"
+    assert strike_threshold(weather_c, -3) == strike_threshold(weather_c, 0)
+    text = read("src/weather_system.gd")
+    body = func_body(text, "strike_threshold")
+    assert "0.61803398875" in body and "sin(n * 2.17 + 0.7)" in body
+    assert "STRIKE_THRESHOLD_MIN + STRIKE_THRESHOLD_SPAN * u" in body
+
+
+def test_near_far_strikes_source():
+    text = read("src/weather_system.gd")
+    step = func_body(text, "step_lightning")
+    assert "strike_threshold(_strike_count)" in step
+    assert 'result["is_near"] = distance < NEAR_LIGHTNING_DIST_M' in step
+    assert '"is_near": false' in step
+    c = gd_constants("src/weather_system.gd")
+    assert c["NEAR_SPREAD_MIN_M"] == 55.0 and c["NEAR_SPREAD_MAX_M"] == 185.0
+    assert c["FAR_SPREAD_MIN_M"] == 300.0 and c["FAR_SPREAD_MAX_M"] == 760.0
+    # Geometria: vicini sempre < 220 m, lontani sempre >= 280 m (mid del fulmine).
+    # top = +70..120 m, lunghezza 90..160 m -> mid tra -10 e +75 m in verticale.
+    max_near = math.hypot(c["NEAR_SPREAD_MAX_M"], 75.0)
+    assert max_near < 220.0
+    assert c["FAR_SPREAD_MIN_M"] >= 280.0
+    assert "LIGHTNING_CELL_RATE_SCALE" in func_body(text, "lightning_rate_at")
+
+
+def near_factor(d):
+    if d != d:
+        return 0.0
+    return clamp(1.0 - (max(d, 0.0) - 60.0) / 300.0, 0.0, 1.0)
+
+
+def thunder_env(age, nf):
+    """Replica di ProceduralAudio.thunder_envelope -> (crack, swell, total)."""
+    nf = 0.0 if nf != nf else clamp(nf, 0.0, 1.0)
+    dur = 6.2 + (4.2 - 6.2) * nf
+    if age != age or age < 0.0 or age >= dur:
+        return 0.0, 0.0, 0.0
+    t_peak = 1.05 + (0.30 - 1.05) * nf
+    crack = 0.0
+    if nf > 0.15 and age < 0.24:
+        crack = nf * math.sin(clamp(age / 0.015, 0.0, 1.0) * math.pi * 0.5) * math.exp(-age * 16.0)
+    if age <= t_peak:
+        swell = (age / t_peak) ** (1.65 + (1.25 - 1.65) * nf)
+    else:
+        after = age - t_peak
+        swell = math.exp(-after * (0.65 + 0.30 * nf)) * (0.80 + 0.20 * math.cos(after * 3.2)) * clamp((dur - age) / 0.5, 0.0, 1.0)
+    return crack, swell, clamp(max(crack, swell), 0.0, 1.0)
+
+
+def test_thunder_constants_and_source():
+    c = gd_constants("src/procedural_audio.gd")
+    expect = {"THUNDER_FREQ_MIN": 24.0, "THUNDER_FREQ_MAX": 58.0, "THUNDER_NEAR_DIST_M": 220.0,
+              "THUNDER_DISTANCE_REF_M": 250.0, "THUNDER_NEAR_DURATION_S": 4.2, "THUNDER_FAR_DURATION_S": 6.2,
+              "THUNDER_CRACK_DURATION_S": 0.24, "THUNDER_FAR_CUTOFF_HZ": 62.0, "THUNDER_NEAR_CUTOFF_HZ": 165.0,
+              "THUNDER_CRACK_LOW_HZ": 260.0, "THUNDER_CRACK_HIGH_HZ": 1800.0}
+    for k, v in expect.items():
+        assert c[k] == v, k
+    text = read("src/procedural_audio.gd")
+    assert "static func thunder_near_factor(distance_m: float) -> float" in text
+    assert "static func thunder_envelope(age_s: float, near_factor: float) -> Dictionary" in text
+    assert "func trigger_thunder(intensity: float = 1.0, distance_m: float = 120.0) -> void" in text
+    trig = func_body(text, "trigger_thunder")
+    for k in ("thunder_near_factor(distance_m)", "thunder_attenuation(", "_thunder_age = 0.0",
+              "lerpf(THUNDER_FREQ_MIN, THUNDER_FREQ_MAX, _thunder_near)"):
+        assert k in trig, k
+    synth = func_body(text, "synthesize_buffer")
+    assert "lerpf(THUNDER_FAR_CUTOFF_HZ, THUNDER_NEAR_CUTOFF_HZ, _thunder_near)" in synth
+    assert "_thunder_lp2" in synth and "_crack_lp_hi - _crack_lp_lo" in synth
+    assert "_thunder_freq * 0.67" in synth
+
+
+def test_thunder_envelope_replica():
+    # Lontano: niente schiocco, crescita graduale, climax a 1.05 s, coda di ~6 s.
+    far = [thunder_env(t, 0.0) for t in (0.0, 0.10, 0.35, 1.05, 3.0, 6.0)]
+    assert all(f[0] == 0.0 for f in far)
+    assert far[0][1] == 0.0 and far[1][1] < far[2][1] < far[3][1]
+    assert far[3][1] == pytest.approx(1.0) and 0.0 < far[4][1] < 1.0
+    assert thunder_env(6.25, 0.0) == (0.0, 0.0, 0.0)
+    # Vicino: schiocco > 0.5 nei primi 50 ms, climax a 0.30 s, finito a 4.2 s.
+    assert max(thunder_env(t, 1.0)[0] for t in (0.005, 0.015, 0.03, 0.05)) > 0.5
+    assert thunder_env(0.30, 1.0)[1] == pytest.approx(1.0)
+    assert thunder_env(0.30, 1.0)[1] > thunder_env(0.30, 0.0)[1]
+    assert thunder_env(4.25, 1.0) == (0.0, 0.0, 0.0)
+    for nf in (0.0, 0.3, 0.7, 1.0):
+        for i in range(70):
+            cr, sw, tot = thunder_env(i * 0.1, nf)
+            assert 0.0 <= tot <= 1.0 and cr >= 0.0 and sw >= 0.0
+    assert near_factor(30.0) == 1.0 and near_factor(500.0) == 0.0 and near_factor(float("nan")) == 0.0
+    assert near_factor(210.0) == pytest.approx(0.5)
+
+
+def thunder_delay(d):
+    if d != d:
+        return 0.0
+    return clamp(max(d - 40.0, 0.0) / 343.0, 0.0, 2.6)
+
+
+def test_thunder_delay_replica_and_source():
+    assert thunder_delay(0.0) == 0.0 and thunder_delay(40.0) == 0.0
+    assert 0.0 < thunder_delay(100.0) < thunder_delay(219.0) < 0.55
+    assert thunder_delay(600.0) > 1.5 and thunder_delay(5000.0) == 2.6
+    text = read("src/main.gd")
+    c = gd_constants("src/main.gd")
+    assert c["MAX_THUNDER_DELAY_S"] == 2.6 and c["SPEED_OF_SOUND_MS"] == 343.0 and c["THUNDER_SYNC_DIST_M"] == 40.0
+    body = func_body(text, "thunder_delay_for_distance")
+    assert "clampf(maxf(distance_m - THUNDER_SYNC_DIST_M, 0.0) / SPEED_OF_SOUND_MS, 0.0, MAX_THUNDER_DELAY_S)" in body
+    assert "thunder_delay_for_distance(distance_m)" in func_body(text, "_on_lightning_struck")
+
+
+def calm_factor(alt):
+    """Replica di AtmosphereVisuals.calm_band_factor."""
+    if alt != alt or math.isinf(alt):
+        return 0.0
+    c = gd_constants("src/atmosphere_visuals.gd")
+    lo0 = c["CALM_BAND_MIN_KM"] - c["CALM_RAMP_OUT_KM"]
+    lo1 = c["CALM_BAND_MIN_KM"] + c["CALM_RAMP_IN_KM"]
+    hi0 = c["CALM_BAND_MAX_KM"] - c["CALM_RAMP_IN_KM"]
+    hi1 = c["CALM_BAND_MAX_KM"] + c["CALM_RAMP_OUT_KM"]
+    if alt <= lo0 or alt >= hi1:
+        return 0.0
+
+    def s(x):
+        x = clamp(x, 0.0, 1.0)
+        return x * x * (3.0 - 2.0 * x)
+    if alt < lo1:
+        return s((alt - lo0) / (lo1 - lo0))
+    if alt > hi0:
+        return s((hi1 - alt) / (hi1 - hi0))
+    return 1.0
+
+
+@pytest.mark.parametrize("alt,expected", [(51.5, 1.0), (53.0, 1.0), (54.0, 1.0), (55.0, 1.0), (56.0, 1.0),
+                                          (47.0, 0.0), (62.0, 0.0), (50.75, 0.5), (56.75, 0.5),
+                                          (50.0, 0.0), (57.5, 0.0), (49.5, 0.0), (58.5, 0.0)])
+def test_calm_band_factor_replica(alt, expected):
+    assert calm_factor(alt) == pytest.approx(expected)
+
+
+def test_calm_band_source():
+    text = read("src/atmosphere_visuals.gd")
+    c = gd_constants("src/atmosphere_visuals.gd")
+    assert c["CALM_BAND_MIN_KM"] == 51.0 and c["CALM_BAND_MAX_KM"] == 56.5 and c["CALM_FOG_MULTIPLIER"] == 0.22
+    assert c["CALM_RAMP_OUT_KM"] == 1.0 and c["CALM_RAMP_IN_KM"] == 0.5
+    assert "static func calm_band_factor(alt_km: float) -> float" in text
+    upd = func_body(text, "update_for_altitude")
+    assert "lerpf(1.0, CALM_FOG_MULTIPLIER, calm)" in upd
+    assert "CALM_SUN_BOOST * calm" in upd and c["CALM_SUN_BOOST"] == 0.35
+    # Cielo del canyon: zenit verso CALM_SKY_TOP (55%), orizzonte verso CALM_SKY_HORIZON (50%).
+    assert "const CALM_SKY_TOP: Color = Color(0.68, 0.78, 0.88)" in text
+    assert "const CALM_SKY_HORIZON: Color = Color(0.96, 0.88, 0.68)" in text
+    assert "const CALM_SUN_GOLD: Color = Color(1.0, 0.90, 0.68)" in text
+    assert c["CALM_SKY_TOP_MIX"] == 0.55 and c["CALM_SKY_HORIZON_MIX"] == 0.5
+    assert "CALM_SKY_TOP, CALM_SKY_TOP_MIX * calm" in upd and "CALM_SKY_HORIZON, CALM_SKY_HORIZON_MIX * calm" in upd
+    assert "and calm < 0.75" in upd
+    assert calm_factor(float("nan")) == 0.0 and calm_factor(float("inf")) == 0.0
+
+
+def test_cloud_decks_two_oceans():
+    text = read("src/atmosphere_visuals.gd")
+    decks = re.findall(r'\{"alt_km": ([\d.]+),.*?"relief_m": ([\d.]+), "seed": ([\d.]+)\}', text)
+    assert [(float(a), float(r), float(sd)) for a, r, sd in decks] == [
+        (46.5, 52.0, 1.0), (50.2, 72.0, 2.0), (56.8, 65.0, 3.0), (64.5, 42.0, 4.0)]
+    cov = [(float(a), float(b)) for a, b in re.findall(r'"coverage": ([\d.]+), "opacity": ([\d.]+)', text)]
+    assert cov == [(0.88, 0.94), (0.92, 0.96), (0.84, 0.92), (0.48, 0.55)]
+    # Nessuno strato dentro il canyon di quiete 51-56.5 km.
+    assert all(not (51.0 <= float(a) <= 56.5) for a, _r, _s in decks)
+    c = gd_constants("src/atmosphere_visuals.gd")
+    assert c["CLOUD_PLANE_SIZE"] == 4000.0 and c["CLOUD_SUBDIVISIONS"] == 64 and c["CLOUD_SNAP_STEP_M"] == 62.5
+    assert c["BILLOW_CLUSTER_COUNT"] == 28 and c["BILLOW_LOWER_COUNT"] == 18 and c["BILLOW_SPAN_M"] == 1200.0
+    assert (c["BILLOW_LOWER_ALPHA"], c["BILLOW_UPPER_ALPHA"]) == (0.78, 0.72)
+    assert (c["BILLOW_LOWER_EMISSION"], c["BILLOW_UPPER_EMISSION"], c["BILLOW_ROUGHNESS"]) == (0.18, 0.22, 0.95)
+    assert "const BILLOW_LOWER_ALT_KM: Vector2 = Vector2(50.3, 50.8)" in text
+    assert "const BILLOW_UPPER_ALT_KM: Vector2 = Vector2(56.2, 56.7)" in text
+    # PlaneMesh: suddivisioni + 1 segmenti -> passo dei vertici = lato / 65 = 62.5 m (= snap).
+    assert "const CLOUD_MESH_SIZE_M: float = CLOUD_SNAP_STEP_M * (CLOUD_SUBDIVISIONS + 1)" in text
+    build = func_body(text, "_build_clouds")
+    for k in ("plane.subdivide_width = CLOUD_SUBDIVISIONS", "plane.subdivide_depth = CLOUD_SUBDIVISIONS",
+              '"relief_height"', '"deck_seed"', '"sun_dir"', "_build_billows()", "extra_cull_margin"):
+        assert k in build, k
+    proc = func_body(text, "_process")
+    assert "snappedf(p.x, CLOUD_SNAP_STEP_M)" in proc and "snappedf(p.z, CLOUD_SNAP_STEP_M)" in proc
+    assert "_update_billows(delta, p)" in proc
+    bill = func_body(text, "_build_billows")
+    for k in ('"CloudBillows"', "BILLOW_LOWER_ALT_KM if lower else BILLOW_UPPER_ALT_KM", "lerpf(band.x, band.y",
+              "lerpf(35.0, 95.0", "SHADOW_CASTING_SETTING_OFF", "BILLOW_LOWER_COUNT",
+              "BILLOW_LOWER_ALPHA, BILLOW_LOWER_EMISSION", "BILLOW_UPPER_ALPHA, BILLOW_UPPER_EMISSION"):
+        assert k in bill, k
+    mat = func_body(text, "_billow_material")
+    for k in ("TRANSPARENCY_ALPHA", "SHADING_MODE_PER_PIXEL", "m.roughness = BILLOW_ROUGHNESS",
+              "m.emission_enabled = true", "color.r * emission_k"):
+        assert k in mat, k
+    assert "SHADING_MODE_UNSHADED" not in mat
+    assert "fposmod(" in func_body(text, "_update_billows")
+    assert "var cloud_billows: Array[Node3D] = []" in text
+
+
+def test_helmet_wind_constants_and_source():
+    """Vento ovattato dal casco pressurizzato: guadagno ~4x piu' basso e banda 110-380 Hz."""
+    text = read("src/procedural_audio.gd")
+    c = gd_constants("src/procedural_audio.gd")
+    assert (c["WIND_MAX_GAIN"], c["WIND_CUTOFF_MIN_HZ"], c["WIND_CUTOFF_MAX_HZ"]) == (0.52, 110.0, 380.0)
+    assert 2.2 / c["WIND_MAX_GAIN"] > 4.0
+    body = func_body(text, "synthesize_buffer")
+    assert "lerpf(WIND_CUTOFF_MIN_HZ, WIND_CUTOFF_MAX_HZ, wind_amt)" in body
+    assert "_wind_lp2 * wind_amt * WIND_MAX_GAIN" in body
+    assert "250.0 + 900.0 * wind_amt" not in body and "wind_amt * 2.2" not in body
+    assert "wind_amt *= 0.25" in body
+
+
+def helmet_wind_rms(cutoff_min, cutoff_max, gain, seconds=0.75, rate=22050.0, volume=0.35):
+    """Replica del ramo vento di synthesize_buffer (rumore bianco -> 2 poli passa-basso)."""
+    rnd = __import__("random").Random(7)
+    airspeed, wind_ms, turb = 70.0, 100.0, 1.5
+    amt = clamp(airspeed / 75.0 * 0.6 + wind_ms / 108.0 * 0.25 + turb * 0.1, 0.0, 1.0)
+    cutoff = cutoff_min + (cutoff_max - cutoff_min) * amt
+    alpha = clamp(2.0 * math.pi * cutoff / rate, 0.0, 1.0)
+    lp = lp2 = 0.0
+    acc = 0.0
+    n = int(seconds * rate)
+    for i in range(n):
+        lp += alpha * (rnd.uniform(-1.0, 1.0) - lp)
+        lp2 += alpha * (lp - lp2)
+        v = clamp(lp2 * amt * gain * volume * 2.0, -1.0, 1.0)
+        if i >= n // 3:
+            acc += v * v
+    return math.sqrt(acc / (n - n // 3))
+
+
+def test_helmet_wind_quieter_replica():
+    c = gd_constants("src/procedural_audio.gd")
+    new = helmet_wind_rms(c["WIND_CUTOFF_MIN_HZ"], c["WIND_CUTOFF_MAX_HZ"], c["WIND_MAX_GAIN"])
+    old = helmet_wind_rms(250.0, 1150.0, 2.2)
+    assert 0.005 < new < 0.14
+    assert new < old / 4.0
+
+
+def test_cloud_shader_contrast():
+    frag = read("shaders/venus_cloud_layer.gdshader")
+    assert "slope_light = clamp(0.45 + slope * 2.8, 0.0, 1.0);" in frag
+    assert "cloud_color.rgb * 1.22" in frag
+    assert "0.65 + 0.7 * crest_factor" in frag
+    assert "texture(" not in frag and "sampler2D" not in frag
+
+
+def _rot(axis, ang):
+    """Matrice di rotazione 3x3 (colonne = assi della Basis) attorno ad axis."""
+    x, y, z = axis
+    c, s_ = math.cos(ang), math.sin(ang)
+    t = 1.0 - c
+    return [[t * x * x + c, t * x * y - s_ * z, t * x * z + s_ * y],
+            [t * x * y + s_ * z, t * y * y + c, t * y * z - s_ * x],
+            [t * x * z - s_ * y, t * y * z + s_ * x, t * z * z + c]]
+
+
+def _mul(a, b):
+    return [[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+
+
+def upright_balloon_basis(pilot, fallback=(0.0, 0.0, -1.0)):
+    """Replica di PlayerController.upright_balloon_basis: ritorna (x, y, z) della Basis."""
+    fwd = (-pilot[0][2], -pilot[1][2], -pilot[2][2])
+    flat = (fwd[0], 0.0, fwd[2])
+    if flat[0] ** 2 + flat[2] ** 2 < 0.0001:
+        flat = (fallback[0], 0.0, fallback[2])
+    if flat[0] ** 2 + flat[2] ** 2 < 0.0001:
+        flat = (0.0, 0.0, -1.0)
+    n = math.hypot(flat[0], flat[2])
+    f = (flat[0] / n, 0.0, flat[2] / n)
+    z = (-f[0], 0.0, -f[2])
+    y = (0.0, 1.0, 0.0)
+    x = (y[1] * z[2] - y[2] * z[1], y[2] * z[0] - y[0] * z[2], y[0] * z[1] - y[1] * z[0])
+    return x, y, z
+
+
+@pytest.mark.parametrize("pitch", [0.0, 45.0, -45.0, 89.0, -89.0, 90.0, -90.0])
+@pytest.mark.parametrize("roll", [0.0, 60.0, -60.0, 180.0])
+def test_upright_balloon_basis_replica(pitch, roll):
+    for yaw in (0.0, 37.0, -110.0, 180.0):
+        pilot = _mul(_mul(_rot((0, 1, 0), math.radians(yaw)), _rot((1, 0, 0), math.radians(pitch))),
+                     _rot((0, 0, -1), math.radians(roll)))
+        x, y, z = upright_balloon_basis(pilot, (0.6, 0.0, -0.8))
+        assert y == (0.0, 1.0, 0.0)
+        for v in (x, y, z):
+            assert all(c == c for c in v) and math.isclose(math.hypot(*v), 1.0, abs_tol=1e-9)
+        assert abs(sum(a * b for a, b in zip(x, z))) < 1e-9 and abs(sum(a * b for a, b in zip(y, z))) < 1e-9
+        assert abs(x[1]) < 1e-12 and abs(z[1]) < 1e-12
+
+
+def test_upright_balloon_source():
+    text = read("src/player_controller.gd")
+    assert "const BALLOON_ANCHOR_LOCAL: Vector3 = Vector3(0.0, 0.35, 0.0)" in text
+    assert "var _balloon_flat_heading: Vector3 = Vector3.FORWARD" in text
+    assert "static func upright_balloon_basis(pilot_basis: Basis, fallback_flat: Vector3 = Vector3.FORWARD) -> Basis:" in text
+    fn = func_body(text, "upright_balloon_basis")
+    assert "Basis.looking_at(flat.normalized(), Vector3.UP)" in fn and "fallback_flat" in fn
+    build = func_body(text, "_build_balloon")
+    assert "_balloon_root.position = BALLOON_ANCHOR_LOCAL" in build and "_visual_root.add_child(_balloon_root)" in build
+    assert "_update_balloon_pose()" in func_body(text, "_update_visuals")
+    pose = func_body(text, "_update_balloon_pose")
+    for k in ("upright_balloon_basis(pilot_basis, _balloon_flat_heading)", "Basis.from_scale(Vector3.ONE * maxf(_balloon_scale, 0.001))",
+              "global_position + BALLOON_ANCHOR_LOCAL", "pilot_basis.inverse() * scaled", "_balloon_flat_heading = flat.normalized()"):
+        assert k in pose, k
+
+
+# --------------------------------------------------------------------------------
+# 13. Godot headless (solo se il binario e' disponibile)
 # --------------------------------------------------------------------------------
 
 def find_godot():

@@ -1,15 +1,28 @@
 class_name HudController
 extends CanvasLayer
-## HUD del coureur des vents: telemetria atmosferica, barre risorse, allarmi contestuali,
-## bussola, marker 3D->2D verso gli habitat e schermata di Game Over.
+## HUD del coureur des vents: cruscotto grafico unico (CockpitDashboard), allarmi contestuali,
+## bussola, radar, marker 3D->2D discreti verso gli habitat e schermata di Game Over.
 
 const FlightPhysicsScript := preload("res://src/flight_physics.gd")
 const SuitSystemsScript := preload("res://src/suit_systems.gd")
+const RadarMinimapScript := preload("res://src/radar_minimap.gd")
+const VisorOverlayScript := preload("res://src/visor_overlay.gd")
+const CockpitDashboardScript := preload("res://src/cockpit_dashboard.gd")
+const PauseMenuScript := preload("res://src/pause_menu.gd")
+const TARGET_COLOR: Color = Color(1.0, 0.84, 0.35)
+const TARGET_PREFIX: String = "▶ "
+## Wild floaters "di rilievo" navigabili con TAB (oltre ai solitari).
+const NAV_FLOATER_MIN_RADIUS_M: float = 15.0
 
 const STATE_DOCKED: int = 0
 const STATE_FLYING: int = 1
 const STATE_DEAD: int = 2
-const MARKER_SIZE: Vector2 = Vector2(260.0, 40.0)
+const MARKER_SIZE: Vector2 = Vector2(180.0, 30.0)
+const MARKER_FONT_SIZE: int = 11
+const MARKER_SELECTED_FONT_SIZE: int = 12
+const MARKER_OUTLINE_SIZE: int = 2
+const MARKER_OUTLINE_COLOR: Color = Color(0.0, 0.0, 0.0, 0.55)
+const MARKER_LINE_SPACING: int = -4
 
 const ZONE_LABELS: Dictionary = {
 	"LETHAL_HEAT": "CALORE LETALE",
@@ -22,6 +35,7 @@ const ZONE_LABELS: Dictionary = {
 const DEATH_TEXT: Dictionary = {
 	"OVERHEAT": "SURRISCALDAMENTO\nLa tuta non riesce piu' a dissipare il calore delle profondita'.",
 	"HYPOXIA": "IPOSSIA\nOssigeno della tuta esaurito.",
+	"IMPACT": "IMPATTO STRUTTURALE\nCollisione violenta: cedimento della tuta pressurizzata.",
 }
 
 var player: Node3D
@@ -29,13 +43,23 @@ var camera: Camera3D
 var stations: Array = []
 
 var _root: Control
-var bars_panel: Panel
-var _telemetry_label: Label
+var cockpit_dashboard: CockpitDashboardScript
+var radar_minimap: RadarMinimapScript
+var weather_cells: Array = []
+## Organismi dell'ecosistema: solo sul radar (nessun marker testuale 3D).
+var organisms: Array = []
+## Bersagli navigabili con TAB: habitat, un leader per mandria di trawlers, floaters di rilievo.
+var nav_targets: Array = []
+var selected_target_index: int = -1
+var visor_overlay: VisorOverlayScript
+var pause_menu: PauseMenuScript
+var _target_label: Label
+var _target_marker: Label
+var _marker_colors: Array = []
 var _compass_label: Label
 var _alarm_label: Label
 var _message_label: Label
 var _hint_label: Label
-var _bars: Dictionary = {}
 var _markers: Array[Label] = []
 var _game_over: ColorRect
 var _game_over_label: Label
@@ -46,33 +70,150 @@ var _last_data: Dictionary = {}
 
 func _ready() -> void:
 	layer = 10
+	# Attivo anche in pausa: ESC deve poter riaprire il gioco.
+	process_mode = Node.PROCESS_MODE_ALWAYS
 	_build()
 
 
-func setup(player_node: Node3D, camera_node: Camera3D, station_nodes: Array) -> void:
+func setup(player_node: Node3D, camera_node: Camera3D, station_nodes: Array, cells: Array = [], organism_nodes: Array = []) -> void:
+	weather_cells = cells
+	organisms = organism_nodes
 	player = player_node
 	camera = camera_node
 	stations = station_nodes
 	for m in _markers:
 		m.queue_free()
 	_markers.clear()
+	_marker_colors.clear()
 	for s in stations:
-		var marker := _make_label(14, Color(1.0, 1.0, 1.0))
-		marker.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		marker.add_theme_constant_override("outline_size", 4)
-		marker.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.8))
+		var marker := _make_marker_label(Color(1.0, 1.0, 1.0))
 		var c: Variant = s.get("beacon_color")
 		if c is Color:
 			marker.add_theme_color_override("font_color", c)
+		_marker_colors.append(c if c is Color else Color.WHITE)
 		_root.add_child(marker)
 		_markers.append(marker)
+	# Il menu pausa resta sopra i marker appena creati.
+	if pause_menu != null:
+		_root.move_child(pause_menu, _root.get_child_count() - 1)
+	_build_nav_targets()
+
+
+func setup_audio(audio_node: Node) -> void:
+	if pause_menu != null:
+		pause_menu.setup_audio(audio_node)
+
+
+## Habitat, poi un leader per mandria di trawlers, poi wild floaters solitari o colossali.
+func _build_nav_targets() -> void:
+	nav_targets.clear()
+	selected_target_index = -1
+	for s in stations:
+		if s != null and is_instance_valid(s):
+			nav_targets.append(s)
+	var herds := {}
+	for o in organisms:
+		if o == null or not is_instance_valid(o) or str(o.get("organism_kind")) != "trawler":
+			continue
+		var gid := str(o.get("group_id"))
+		if not herds.has(gid):
+			herds[gid] = true
+			nav_targets.append(o)
+	for o in organisms:
+		if o == null or not is_instance_valid(o) or str(o.get("organism_kind")) != "wild_floater":
+			continue
+		if str(o.get("group_id")).is_empty() or float(o.get("radius_m")) >= NAV_FLOATER_MIN_RADIUS_M:
+			nav_targets.append(o)
+
+
+func get_selected_target() -> Node3D:
+	if selected_target_index < 0 or selected_target_index >= nav_targets.size():
+		return null
+	var t: Variant = nav_targets[selected_target_index]
+	if t == null or not is_instance_valid(t):
+		return null
+	return t as Node3D
+
+
+## TAB: -1 -> 0 -> ... -> ultimo -> -1 (nessun bersaglio), saltando i nodi non validi.
+func cycle_target() -> Node3D:
+	var n := nav_targets.size()
+	if n == 0:
+		selected_target_index = -1
+	else:
+		for _i in range(n + 1):
+			selected_target_index += 1
+			if selected_target_index >= n:
+				selected_target_index = -1
+				break
+			var t: Variant = nav_targets[selected_target_index]
+			if t != null and is_instance_valid(t):
+				break
+	_update_target_label(_last_data)
+	_update_radar(_last_data)
+	_update_markers()
+	return get_selected_target()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if InputMap.has_action("pause") and event.is_action_pressed("pause"):
+		if pause_menu != null:
+			pause_menu.toggle_paused()
+		get_viewport().set_input_as_handled()
+	elif InputMap.has_action("cycle_target") and event.is_action_pressed("cycle_target") and not get_tree().paused:
+		cycle_target()
+		get_viewport().set_input_as_handled()
 
 
 func on_telemetry(data: Dictionary) -> void:
 	_last_data = data
-	_update_telemetry(data)
-	_update_bars(data)
+	var dt := get_physics_process_delta_time()
+	_update_compass(data)
+	if cockpit_dashboard != null:
+		cockpit_dashboard.update_from_telemetry(data)
 	_update_alarms(data)
+	_update_radar(data)
+	_update_target_label(data)
+	if visor_overlay != null:
+		visor_overlay.update_from_telemetry(data, dt)
+	if pause_menu != null:
+		pause_menu.record_telemetry(data, dt)
+
+
+## Riga sotto la bussola: TARGET: nome | distanza | dislivello | direzione a ore.
+func _update_target_label(data: Dictionary) -> void:
+	if _target_label == null:
+		return
+	var target := get_selected_target()
+	if target == null:
+		_target_label.text = ""
+		return
+	var pos: Variant = data.get("position", player.global_position if player != null else Vector3.ZERO)
+	var p: Vector3 = pos if pos is Vector3 else Vector3.ZERO
+	var tp := target.global_position if target.is_inside_tree() else target.position
+	var alt_now := float(data.get("alt_km", 0.0))
+	var t_alt := float(target.get("alt_km")) if target.get("alt_km") != null else alt_now
+	var delta_km := t_alt - alt_now
+	var arrow := RadarMinimapScript.altitude_glyph(delta_km)
+	var heading := float(data.get("heading_deg", 0.0))
+	_target_label.text = "TARGET: %s | %.0f m | %+.1f km %s | ore %d" % [
+		_target_name(target), p.distance_to(tp), delta_km, arrow, clock_direction(heading, p, tp)]
+
+
+## Direzione del bersaglio "a ore" rispetto al muso (12 = davanti, 3 = destra, 6 = dietro).
+static func clock_direction(heading_deg: float, from: Vector3, to: Vector3) -> int:
+	var d := Vector2(to.x - from.x, to.z - from.z)
+	if d.length_squared() < 0.0001 or is_nan(heading_deg):
+		return 12
+	var bearing := rad_to_deg(atan2(d.x, -d.y))
+	var rel := fposmod(bearing - heading_deg, 360.0)
+	var hour := int(round(rel / 30.0)) % 12
+	return 12 if hour == 0 else hour
+
+
+func _target_name(node: Node3D) -> String:
+	var n: Variant = node.get("display_name")
+	return str(n) if n != null else str(node.name)
 
 
 func show_message(text: String, color: Color = Color.WHITE) -> void:
@@ -104,36 +245,9 @@ func _process(delta: float) -> void:
 
 # --- Aggiornamenti ------------------------------------------------------------------
 
-func _update_telemetry(data: Dictionary) -> void:
-	var atmo: Dictionary = data.get("atmo", {})
-	var alt := float(data.get("alt_km", 0.0))
-	var zone := str(atmo.get("zone_name", ""))
-	var lines := PackedStringArray([
-		"QUOTA       %6.2f km" % alt,
-		"ZONA        %s" % ZONE_LABELS.get(zone, zone),
-		"TEMPERATURA %6.1f C" % float(atmo.get("temp_c", 0.0)),
-		"PRESSIONE   %6.2f bar" % float(atmo.get("pressure_bar", 0.0)),
-		"DENSITA'    %6.3f kg/m3" % float(atmo.get("density_kg_m3", 0.0)),
-		"VENTO (+X)  %6.1f m/s" % float(atmo.get("wind_speed_ms", 0.0)),
-		"ACIDO H2SO4 %5.0f %%" % (float(atmo.get("acid_intensity", 0.0)) * 100.0),
-		"",
-		"VELOCITA'   %6.1f m/s" % float(data.get("ground_speed", 0.0)),
-		"V. ARIA     %6.1f m/s" % float(data.get("airspeed", 0.0)),
-		"V. VERTIC.  %+6.1f m/s" % float(data.get("vertical_speed", 0.0)),
-		"SPINTA      %5.0f %%" % (float(data.get("thrust", 0.0)) * 100.0),
-	])
-	_telemetry_label.text = "\n".join(lines)
-
+func _update_compass(data: Dictionary) -> void:
 	var heading := float(data.get("heading_deg", 0.0))
 	_compass_label.text = "%s  %03d°  %s" % [_compass_strip(heading), int(round(heading)) % 360, _cardinal(heading)]
-
-
-func _update_bars(data: Dictionary) -> void:
-	_set_bar("energy", float(data.get("energy", 0.0)))
-	_set_bar("oxygen", float(data.get("oxygen", 0.0)))
-	_set_bar("balloon_gas", float(data.get("balloon_gas", 0.0)))
-	_set_bar("suit_heat", float(data.get("suit_heat", 0.0)))
-	_set_bar("acid_wear", float(data.get("acid_wear", 0.0)))
 
 
 func _update_alarms(data: Dictionary) -> void:
@@ -141,55 +255,124 @@ func _update_alarms(data: Dictionary) -> void:
 	var alarms := PackedStringArray()
 	var state := int(data.get("state", STATE_FLYING))
 	if state == STATE_DOCKED:
-		alarms.append("ATTRACCATO - %s (rifornimento) [SPAZIO/F per decollare]" % str(data.get("station_name", "")))
+		var station_name := str(data.get("station_name", ""))
+		match str(data.get("docked_kind", "")):
+			"wild_floater":
+				alarms.append("POSATO SU %s (O2 + Gas | no energia) [SPAZIO/F per saltare]" % station_name)
+			"trawler":
+				alarms.append("ATTRACCATO SU TRAWLER %s (rifornimento) [SPAZIO/F per saltare]" % station_name)
+			_:
+				alarms.append("ATTRACCATO - %s (rifornimento) [SPAZIO/F per decollare]" % station_name)
 	if bool(data.get("stalled", false)):
 		alarms.append("STALLO RAREFAZIONE - scendere di quota")
+	elif state == STATE_FLYING and bool(data.get("is_stalled_aoa", false)):
+		alarms.append("STALLO AERODINAMICO - abbassa il muso")
 	if bool(data.get("overheat_warning", false)) or str(atmo.get("zone_name", "")) == "LETHAL_HEAT":
 		alarms.append("SURRISCALDAMENTO - calore tuta %.0f%%" % float(data.get("suit_heat", 0.0)))
 	if float(atmo.get("acid_intensity", 0.0)) > 0.5 and state == STATE_FLYING:
 		alarms.append("PIOGGIA ACIDA")
 	if bool(data.get("balloon_active", false)):
 		alarms.append("PALLONE ATTIVO")
+	if state == STATE_FLYING:
+		if bool(data.get("in_storm", false)) or float(data.get("storm_intensity", 0.0)) >= 0.5:
+			alarms.append("TEMPESTA ELETTRICA")
+		if bool(data.get("in_vortex", false)):
+			alarms.append("VORTICE - vento rotante %.0f m/s" % float(data.get("swirl_ms", 0.0)))
+		var updraft := float(data.get("updraft_ms", 0.0))
+		if updraft > 3.0:
+			alarms.append("CORRENTE ASCENSIONALE +%.0f m/s" % updraft)
+		elif updraft < -3.0:
+			alarms.append("CORRENTE DISCENSIONALE %.0f m/s" % updraft)
 	if float(data.get("oxygen", 100.0)) < 20.0 and state == STATE_FLYING:
 		alarms.append("OSSIGENO BASSO")
 	if float(data.get("energy", 100.0)) <= 0.0 and state == STATE_FLYING:
 		alarms.append("BATTERIA ESAURITA - motore e raffreddamento spenti")
 	if state == STATE_FLYING and not str(data.get("pad_zone_name", "")).is_empty():
-		alarms.append("ZONA PAD %s - rallenta sotto 18 m/s o premi F" % str(data.get("pad_zone_name", "")))
+		var zone_name := str(data.get("pad_zone_name", ""))
+		match str(data.get("pad_zone_kind", "")):
+			"wild_floater":
+				alarms.append("CORONA DI %s - rallenta sotto 18 m/s o premi F per posarti (O2 + gas, no energia)" % zone_name)
+			"trawler":
+				alarms.append("ANELLO TRAWLER %s - rallenta sotto 18 m/s o premi F" % zone_name)
+			_:
+				alarms.append("ZONA PAD %s - rallenta sotto 18 m/s o premi F" % zone_name)
 	_alarm_label.text = "\n".join(alarms)
 
 
 func _update_markers() -> void:
 	if camera == null or player == null:
 		return
-	var viewport_size := _root.get_viewport_rect().size
-	var margin := 10.0
-	var half := MARKER_SIZE * 0.5
+	var target := get_selected_target()
 	for i in range(mini(_markers.size(), stations.size())):
 		var station: Node3D = stations[i]
 		var marker := _markers[i]
 		if not is_instance_valid(station):
 			marker.visible = false
 			continue
-		var world_pos: Vector3 = station.call("get_beacon_position") if station.has_method("get_beacon_position") else station.global_position
-		var dist := player.global_position.distance_to(world_pos)
-		var st_alt := float(station.get("alt_km"))
-		var alt_now := float(_last_data.get("alt_km", st_alt))
-		var arrow := "="
-		if st_alt - alt_now > 0.3:
-			arrow = "^"
-		elif st_alt - alt_now < -0.3:
-			arrow = "v"
-		marker.text = "%s\n%.0f m | %.1f km %s" % [str(station.get("display_name")), dist, st_alt, arrow]
-		marker.visible = true
-		var behind := camera.is_position_behind(world_pos)
-		var screen := camera.unproject_position(world_pos)
-		if behind:
-			# Habitat alle spalle: marker sul bordo inferiore, dal lato opposto.
-			screen = viewport_size - screen
-			screen.y = viewport_size.y
-		marker.size = MARKER_SIZE
-		marker.position = clamp_marker_center(screen, viewport_size, margin) - half
+		var selected := station == target
+		var base_color: Color = _marker_colors[i] if i < _marker_colors.size() else Color.WHITE
+		marker.add_theme_color_override("font_color", TARGET_COLOR if selected else base_color)
+		_place_world_marker(marker, station, TARGET_PREFIX if selected else "", selected)
+	# Marker dedicato solo se il bersaglio e' un organismo (trawler o wild floater).
+	if _target_marker != null:
+		var is_organism := target != null and not stations.has(target)
+		_target_marker.visible = is_organism
+		if is_organism:
+			_place_world_marker(_target_marker, target, TARGET_PREFIX, true)
+
+
+## Testo, opacita' e posizione di un marker 3D->2D: dentro il viewport, lontano da radar e cruscotto.
+func _place_world_marker(marker: Label, node: Node3D, prefix: String, selected: bool = false) -> void:
+	var viewport_size := _root.get_viewport_rect().size
+	var margin := 10.0
+	var half := MARKER_SIZE * 0.5
+	var world_pos: Vector3 = node.call("get_beacon_position") if node.has_method("get_beacon_position") else node.global_position
+	var dist := player.global_position.distance_to(world_pos)
+	var st_alt := float(node.get("alt_km")) if node.get("alt_km") != null else 0.0
+	var alt_now := float(_last_data.get("alt_km", st_alt))
+	var arrow := "="
+	if st_alt - alt_now > 0.3:
+		arrow = "^"
+	elif st_alt - alt_now < -0.3:
+		arrow = "v"
+	var behind := camera.is_position_behind(world_pos)
+	if behind and not selected:
+		marker.text = "‹ %s %.0fm" % [_target_name(node), dist]
+	else:
+		marker.text = "%s%s\n%.0fm · %.1f km %s" % [prefix, _target_name(node), dist, st_alt, arrow]
+	marker.add_theme_font_size_override("font_size", MARKER_SELECTED_FONT_SIZE if selected else MARKER_FONT_SIZE)
+	marker.modulate.a = compute_marker_alpha(dist, behind, selected)
+	marker.clip_text = true
+	marker.visible = true
+	var screen := camera.unproject_position(world_pos)
+	if behind:
+		# Bersaglio alle spalle: marker sul bordo inferiore, dal lato opposto.
+		screen = viewport_size - screen
+		screen.y = viewport_size.y
+	marker.size = MARKER_SIZE
+	marker.position = clamp_marker_center(screen, viewport_size, margin) - half
+	# Il marker non deve coprire il radar: se si sovrappongono, sale sopra il radar.
+	if radar_minimap != null:
+		var radar_rect := radar_minimap.get_global_rect()
+		if Rect2(marker.position, MARKER_SIZE).intersects(radar_rect):
+			marker.position.y = maxf(radar_rect.position.y - MARKER_SIZE.y - 4.0, margin)
+	# ...ne' il cruscotto: se lo tocca, si sposta alla sua sinistra.
+	if cockpit_dashboard != null:
+		var dash_rect := cockpit_dashboard.get_global_rect()
+		if Rect2(marker.position, MARKER_SIZE).intersects(dash_rect):
+			marker.position.x = maxf(dash_rect.position.x - MARKER_SIZE.x - 4.0, margin)
+
+
+## Opacita' dei marker: bersaglio selezionato ben visibile, gli altri discreti
+## (piu' tenui se lontani, quasi trasparenti se alle spalle).
+static func compute_marker_alpha(distance_m: float, behind: bool, is_selected: bool) -> float:
+	if is_selected:
+		return 0.65 if behind else 0.92
+	if behind:
+		return 0.22
+	if is_nan(distance_m) or is_inf(distance_m):
+		return 0.34
+	return lerpf(0.55, 0.34, clampf((distance_m - 150.0) / 600.0, 0.0, 1.0))
 
 
 ## Centro del marker limitato in modo che l'etichetta (MARKER_SIZE) resti tutta nel viewport.
@@ -202,11 +385,13 @@ static func clamp_marker_center(screen: Vector2, viewport_size: Vector2, margin:
 	return Vector2(clampf(screen.x, min_x, max_x), clampf(screen.y, min_y, max_y))
 
 
-func _set_bar(key: String, value: float) -> void:
-	if not _bars.has(key):
+func _update_radar(data: Dictionary) -> void:
+	if radar_minimap == null:
 		return
-	var bar: ProgressBar = _bars[key]
-	bar.value = clampf(value, 0.0, 100.0)
+	var atmo: Dictionary = data.get("atmo", {})
+	var pos: Variant = data.get("position", Vector3.ZERO)
+	radar_minimap.update_radar(pos if pos is Vector3 else Vector3.ZERO, float(data.get("heading_deg", 0.0)),
+		stations, weather_cells, float(atmo.get("wind_speed_ms", 0.0)), organisms, get_selected_target())
 
 
 # --- Costruzione UI ---------------------------------------------------------------
@@ -218,44 +403,18 @@ func _build() -> void:
 	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_root)
 
-	var telemetry_panel := _panel(Vector2.ZERO, Vector2(300.0, 320.0))
-	telemetry_panel.name = "TelemetryPanel"
-	_place(telemetry_panel, Control.PRESET_TOP_LEFT, 16.0, 16.0, 316.0, 336.0)
-	_telemetry_label = _make_label(15, Color(1.0, 0.92, 0.75))
-	_telemetry_label.position = Vector2(12.0, 8.0)
-	telemetry_panel.add_child(_telemetry_label)
+	# Effetti del visore: primo figlio, dietro a pannelli e testi.
+	visor_overlay = VisorOverlayScript.new()
+	visor_overlay.name = "VisorOverlay"
+	visor_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(visor_overlay)
+	visor_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
-	bars_panel = _panel(Vector2.ZERO, Vector2(290.0, 190.0))
-	bars_panel.name = "BarsPanel"
-	_place(bars_panel, Control.PRESET_TOP_RIGHT, -306.0, 16.0, -16.0, 206.0)
-	var bar_defs := [
-		["energy", "ENERGIA", Color(0.35, 0.75, 1.0)],
-		["oxygen", "OSSIGENO", Color(0.4, 1.0, 0.6)],
-		["balloon_gas", "GAS PALLONE", Color(1.0, 0.6, 0.2)],
-		["suit_heat", "CALORE TUTA", Color(1.0, 0.25, 0.15)],
-		["acid_wear", "USURA ACIDO", Color(0.85, 0.95, 0.3)],
-	]
-	for i in range(bar_defs.size()):
-		var def: Array = bar_defs[i]
-		var label := _make_label(13, Color(0.95, 0.95, 0.95))
-		label.text = def[1]
-		label.position = Vector2(12.0, 10.0 + i * 34.0)
-		bars_panel.add_child(label)
-		var bar := ProgressBar.new()
-		bar.min_value = 0.0
-		bar.max_value = 100.0
-		bar.value = 100.0
-		bar.show_percentage = true
-		bar.position = Vector2(118.0, 10.0 + i * 34.0)
-		bar.size = Vector2(160.0, 20.0)
-		var fill := StyleBoxFlat.new()
-		fill.bg_color = def[2]
-		var bg := StyleBoxFlat.new()
-		bg.bg_color = Color(0.1, 0.1, 0.1, 0.7)
-		bar.add_theme_stylebox_override("fill", fill)
-		bar.add_theme_stylebox_override("background", bg)
-		bars_panel.add_child(bar)
-		_bars[def[0]] = bar
+	# Cruscotto grafico unico in alto a destra (sopra il radar): lato sinistro libero.
+	cockpit_dashboard = CockpitDashboardScript.new()
+	cockpit_dashboard.name = "CockpitDashboard"
+	_root.add_child(cockpit_dashboard)
+	_place(cockpit_dashboard, Control.PRESET_TOP_RIGHT, -336.0, 16.0, -16.0, 500.0)
 
 	_compass_label = _make_label(18, Color(1.0, 1.0, 1.0))
 	_compass_label.name = "CompassLabel"
@@ -263,13 +422,22 @@ func _build() -> void:
 	_root.add_child(_compass_label)
 	_place(_compass_label, Control.PRESET_CENTER_TOP, -260.0, 12.0, 260.0, 42.0)
 
+	_target_label = _make_label(15, TARGET_COLOR)
+	_target_label.name = "TargetLabel"
+	_target_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_target_label.add_theme_constant_override("outline_size", 4)
+	_target_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.8))
+	_target_label.clip_text = true
+	_root.add_child(_target_label)
+	_place(_target_label, Control.PRESET_CENTER_TOP, -260.0, 44.0, 260.0, 66.0)
+
 	_alarm_label = _make_label(20, Color(1.0, 0.35, 0.25))
 	_alarm_label.name = "AlarmLabel"
 	_alarm_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_alarm_label.add_theme_constant_override("outline_size", 5)
 	_alarm_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.85))
 	_root.add_child(_alarm_label)
-	_place(_alarm_label, Control.PRESET_CENTER_TOP, -360.0, 56.0, 360.0, 256.0)
+	_place(_alarm_label, Control.PRESET_CENTER_TOP, -300.0, 72.0, 300.0, 240.0)
 
 	_message_label = _make_label(20, Color.WHITE)
 	_message_label.name = "MessageLabel"
@@ -277,13 +445,23 @@ func _build() -> void:
 	_message_label.add_theme_constant_override("outline_size", 5)
 	_message_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.85))
 	_root.add_child(_message_label)
-	_place(_message_label, Control.PRESET_CENTER_BOTTOM, -360.0, -120.0, 360.0, -80.0)
+	_place(_message_label, Control.PRESET_CENTER_BOTTOM, -300.0, -120.0, 300.0, -80.0)
 
 	_hint_label = _make_label(13, Color(1.0, 1.0, 1.0, 0.75))
 	_hint_label.name = "HintLabel"
-	_hint_label.text = "W/S beccheggio  A/D rollio  SHIFT spinta  B pallone  SPAZIO/F attracco/decollo  R rinascita\nScendi sotto 44 km = surriscaldamento | Sopra ~64 km = stallo da rarefazione"
+	_hint_label.text = "W/S beccheggio  A/D rollio  SHIFT spinta  B pallone  SPAZIO/F attracco/decollo  R rinascita  TAB target  ESC pausa\nScendi sotto 44 km = surriscaldamento | Sopra ~64 km = stallo da rarefazione"
 	_root.add_child(_hint_label)
 	_place(_hint_label, Control.PRESET_BOTTOM_LEFT, 16.0, -52.0, 900.0, -12.0)
+
+	radar_minimap = RadarMinimapScript.new()
+	radar_minimap.name = "RadarMinimap"
+	_root.add_child(radar_minimap)
+	_place(radar_minimap, Control.PRESET_BOTTOM_RIGHT, -196.0, -196.0, -16.0, -16.0)
+
+	_target_marker = _make_marker_label(TARGET_COLOR)
+	_target_marker.name = "TargetMarker"
+	_target_marker.visible = false
+	_root.add_child(_target_marker)
 
 	_game_over = ColorRect.new()
 	_game_over.color = Color(0.25, 0.03, 0.0, 0.72)
@@ -299,6 +477,11 @@ func _build() -> void:
 	_game_over.add_child(_game_over_label)
 	_game_over_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
+	# Menu pausa: ultimo figlio, sopra tutto il resto.
+	pause_menu = PauseMenuScript.new()
+	_root.add_child(pause_menu)
+	pause_menu.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
 
 ## Ancora un controllo con un preset e imposta gli offset relativi agli anchor
 ## (in Godot 4 `position` e' relativo all'origine del parent, non all'anchor).
@@ -310,19 +493,15 @@ func _place(control: Control, preset: int, left: float, top: float, right: float
 	control.offset_bottom = bottom
 
 
-func _panel(pos: Vector2, panel_size: Vector2) -> Panel:
-	var panel := Panel.new()
-	panel.position = pos
-	panel.size = panel_size
-	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.08, 0.04, 0.02, 0.55)
-	style.border_color = Color(1.0, 0.7, 0.35, 0.5)
-	style.set_border_width_all(1)
-	style.set_corner_radius_all(6)
-	panel.add_theme_stylebox_override("panel", style)
-	_root.add_child(panel)
-	return panel
+## Etichetta compatta per i marker 3D->2D (font piccolo, outline leggero).
+func _make_marker_label(color: Color) -> Label:
+	var marker := _make_label(MARKER_FONT_SIZE, color)
+	marker.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	marker.add_theme_constant_override("outline_size", MARKER_OUTLINE_SIZE)
+	marker.add_theme_color_override("font_outline_color", MARKER_OUTLINE_COLOR)
+	# Interlinea stretta: due righe a 11-12 pt stanno nei 30 px di MARKER_SIZE.
+	marker.add_theme_constant_override("line_spacing", MARKER_LINE_SPACING)
+	return marker
 
 
 func _make_label(font_size: int, color: Color) -> Label:

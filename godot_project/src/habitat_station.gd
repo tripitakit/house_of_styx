@@ -16,6 +16,10 @@ const DOCK_ZONE_RADIUS: float = 15.0
 const DOCK_ZONE_HEIGHT: float = 12.0
 const BOB_AMPLITUDE: float = 1.2
 const BOB_SPEED: float = 0.35
+## Cilindro d'approccio sopra il pad: nessun collider strutturale puo' invaderlo.
+const PAD_CLEAR_RADIUS: float = 10.5
+const PAD_CLEAR_Y_MIN: float = -0.5
+const PAD_CLEAR_Y_MAX: float = 11.0
 
 var habitat_id: String = "habitat"
 var display_name: String = "Habitat"
@@ -31,7 +35,10 @@ var _bob_time: float = 0.0
 var _bob_phase: float = 0.0
 var _beacon_light: OmniLight3D
 var _beacon_material: StandardMaterial3D
+var _hull_body: StaticBody3D
+## Rotori, eliche e ingranaggi animati (ruotano attorno al proprio asse locale Z).
 var _spinners: Array[Node3D] = []
+var _spinner_speeds: Array[float] = []
 var _built: bool = false
 
 
@@ -60,8 +67,8 @@ func _process(delta: float) -> void:
 	_bob_time += delta
 	position = _base_position + Vector3(0.0, sin(_bob_time * BOB_SPEED + _bob_phase) * BOB_AMPLITUDE, 0.0)
 	rotation.z = sin(_bob_time * BOB_SPEED * 0.7 + _bob_phase) * 0.012
-	for s in _spinners:
-		s.rotate_object_local(Vector3.FORWARD, delta * 1.8)
+	for i in range(_spinners.size()):
+		_spinners[i].rotate_object_local(Vector3.FORWARD, delta * _spinner_speeds[i])
 	if _beacon_light:
 		var pulse := 0.5 + 0.5 * sin(_bob_time * 3.2)
 		_beacon_light.light_energy = 1.2 + 2.4 * pulse
@@ -93,6 +100,8 @@ func _build() -> void:
 			beacon_color = Color(1.0, 0.68, 0.25)
 			_build_frontier_aerostat()
 	_build_pad()
+	_build_hull()
+	_build_pad_details()
 	_build_beacon()
 	_build_dock_area()
 
@@ -126,6 +135,81 @@ func _build_pad() -> void:
 	shape.position = Vector3(0.0, -PAD_THICKNESS * 0.5, 0.0)
 	body.add_child(shape)
 	add_child(body)
+
+
+## Collider strutturali (StaticBody3D "HullBody"): solo primitive non scalate, dimensionate
+## con radius/height/size. Il cilindro d'approccio sopra il pad resta libero.
+func _build_hull() -> void:
+	var hull := StaticBody3D.new()
+	hull.name = "HullBody"
+	add_child(hull)
+	_hull_body = hull
+	var r90 := Vector3(0.0, 0.0, PI * 0.5)
+	# Blocco serbatoi esterno al pad (comune a tutti gli stili).
+	_add_hull_shape(_box_shape(Vector3(2.2, 3.6, 8.4)), Vector3(PAD_RADIUS + 2.2, 1.0, 0.0))
+	match style:
+		"bio_trawler":
+			_add_hull_shape(_sphere_shape(15.0), Vector3(-22.0, 22.0, 0.0))
+			_add_hull_shape(_sphere_shape(10.5), Vector3(-36.0, 18.0, 14.0))
+			_add_hull_shape(_sphere_shape(11.5), Vector3(-34.0, 20.0, -15.0))
+			_add_hull_shape(_sphere_shape(8.0), Vector3(-8.0, 24.0, -10.0))
+			_add_hull_shape(_capsule_shape(5.8, 20.0), Vector3(-22.0, 4.0, 0.0), r90)
+		"colony_relay":
+			_add_hull_shape(_cylinder_shape(7.5, 11.0), Vector3(-26.0, 10.5, 0.0))
+			_add_hull_shape(_sphere_shape(9.5), Vector3(-26.0, 20.5, 0.0))
+			# Anello esterno a segmenti: salta quelli che invaderebbero l'approccio al pad.
+			for i in range(8):
+				var a := TAU * float(i) / 8.0
+				var pos := Vector3(-26.0 + cos(a) * 17.5, 10.0, sin(a) * 17.5)
+				var seg := Vector3(3.4, 2.4, 13.5)
+				var reach := Vector2(seg.x, seg.z).length() * 0.5
+				if Vector2(pos.x, pos.z).length() - reach > PAD_CLEAR_RADIUS:
+					_add_hull_shape(_box_shape(seg), pos, Vector3(0.0, -a, 0.0))
+		"colony_aerostat":
+			_add_hull_shape(_capsule_shape(18.0, 74.0), Vector3(-34.0, 30.0, 0.0), r90)
+			_add_hull_shape(_cylinder_shape(14.5, 10.5), Vector3(-34.0, 4.5, 0.0))
+			for z in [-10.0, 10.0]:
+				_add_hull_shape(_cylinder_shape(2.0, 6.5), Vector3(2.0, 24.0, z), r90)
+		_:
+			_add_hull_shape(_capsule_shape(13.0, 52.0), Vector3(-24.0, 26.0, 0.0), r90)
+			_add_hull_shape(_box_shape(Vector3(18.0, 5.0, 8.0)), Vector3(-22.0, 2.0, 0.0))
+			for z in [-17.5, 17.5]:
+				_add_hull_shape(_cylinder_shape(1.6, 4.5), Vector3(-18.0, 16.0, z), r90)
+
+
+func _add_hull_shape(shape: Shape3D, pos: Vector3, rot: Vector3 = Vector3.ZERO) -> CollisionShape3D:
+	var cs := CollisionShape3D.new()
+	cs.shape = shape
+	cs.position = pos
+	cs.rotation = rot
+	_hull_body.add_child(cs)
+	return cs
+
+
+func _box_shape(size: Vector3) -> BoxShape3D:
+	var b := BoxShape3D.new()
+	b.size = size
+	return b
+
+
+func _sphere_shape(radius: float) -> SphereShape3D:
+	var sp := SphereShape3D.new()
+	sp.radius = radius
+	return sp
+
+
+func _cylinder_shape(radius: float, height: float) -> CylinderShape3D:
+	var c := CylinderShape3D.new()
+	c.radius = radius
+	c.height = height
+	return c
+
+
+func _capsule_shape(radius: float, height: float) -> CapsuleShape3D:
+	var c := CapsuleShape3D.new()
+	c.radius = radius
+	c.height = height
+	return c
 
 
 func _build_beacon() -> void:
@@ -172,38 +256,85 @@ func _on_dock_body_exited(body: Node3D) -> void:
 	pilot_exited_pad.emit(self, body)
 
 
+# --- Dettagli steampunk del pad -------------------------------------------------
+
+## Colonnette con lanterne d'ottone sul bordo del pad e serbatoi di rifornimento in rame
+## collegati da tubi (fuori dall'area di atterraggio, nessuna collisione).
+func _build_pad_details() -> void:
+	var details := Node3D.new()
+	details.name = "PadDetails"
+	add_child(details)
+	for i in range(8):
+		var a := TAU * float(i) / 8.0 + PI / 8.0
+		var p := Vector3(cos(a) * (PAD_RADIUS - 0.4), 0.0, sin(a) * (PAD_RADIUS - 0.4))
+		_add_mesh(details, _cylinder(0.12, 1.1), _brass_mat(), p + Vector3(0.0, 0.55, 0.0))
+		_add_mesh(details, _sphere(0.22), _emissive(Color(1.0, 0.78, 0.4), 1.6), p + Vector3(0.0, 1.25, 0.0))
+		_add_mesh(details, _cylinder(0.26, 0.06), _brass_mat(), p + Vector3(0.0, 1.5, 0.0))
+	# Serbatoi di rifornimento (energia, ossigeno, gas pallone) in rame.
+	for k in range(3):
+		var z := -3.0 + k * 3.0
+		var tank_pos := Vector3(PAD_RADIUS + 2.2, 1.2, z)
+		_add_mesh(details, _cylinder(1.0, 2.4), _copper_mat(), tank_pos)
+		_add_mesh(details, _sphere(1.0), _copper_mat(), tank_pos + Vector3(0.0, 1.2, 0.0), Vector3.ZERO, Vector3(1.0, 0.45, 1.0))
+		_add_mesh(details, _torus(0.95, 1.08), _brass_mat(), tank_pos + Vector3(0.0, 0.6, 0.0))
+		_add_mesh(details, _torus(0.95, 1.08), _brass_mat(), tank_pos + Vector3(0.0, -0.6, 0.0))
+		_add_pipe(details, tank_pos + Vector3(-1.0, -0.6, 0.0), Vector3(PAD_RADIUS - 1.5, 0.15, z * 0.6), _copper_mat())
+	_add_mesh(details, _box(Vector3(1.2, 2.6, 8.0)), _iron_mat(), Vector3(PAD_RADIUS + 2.2, -0.4, 0.0))
+
+
 # --- Stili --------------------------------------------------------------------
 
-## Relais D'Aquillon: aerostato di frontiera, involucro rattoppato e gondola leggera.
+## Relais D'Aquillon: aerostato di frontiera con costolature meridiane d'ottone, gondola
+## in ferro/ottone con oblo' caldi, doppie eliche laterali e cisterne sferiche in rame.
 func _build_frontier_aerostat() -> void:
-	var envelope_color := Color(0.78, 0.48, 0.24)
+	var envelope_color := Color(0.7, 0.45, 0.25)
 	var center := Vector3(-24.0, 26.0, 0.0)
-	_add_mesh(self, _sphere(1.0), _mat(envelope_color, 0.7), center, Vector3.ZERO, Vector3(30.0, 13.0, 16.0))
-	# Fasce di rinforzo.
+	_add_mesh(self, _sphere(1.0), _mat(envelope_color, 0.75), center, Vector3.ZERO, Vector3(30.0, 13.0, 16.0))
+	# Anelli trasversali d'ottone.
 	for i in range(5):
-		var band := TorusMesh.new()
-		band.inner_radius = 0.97
-		band.outer_radius = 1.02
 		var x := -0.8 + i * 0.4
 		var r := sqrt(maxf(1.0 - x * x, 0.05))
-		_add_mesh(self, band, _mat(Color(0.35, 0.24, 0.16), 0.9), center + Vector3(x * 30.0, 0.0, 0.0),
-			Vector3(0.0, 0.0, PI * 0.5), Vector3(r * 13.0, 1.0, r * 16.0))
-	# Gondola e cavi.
-	_add_mesh(self, _box(Vector3(18.0, 5.0, 8.0)), _mat(Color(0.42, 0.36, 0.3), 0.8), Vector3(-22.0, 2.0, 0.0))
+		_add_mesh(self, _torus(0.97, 1.03), _brass_mat(), center + Vector3(x * 30.0, 0.0, 0.0),
+			Vector3(0.0, 0.0, PI * 0.5), Vector3(r * 13.2, 1.0, r * 16.2))
+	# Costolature meridiane d'ottone.
+	for m in range(4):
+		var tilt := PI * 0.5 + (float(m) - 1.5) * 0.45
+		_add_mesh(self, _torus(0.985, 1.015), _brass_mat(), center, Vector3(tilt, 0.0, 0.0), Vector3(30.2, 1.0, 14.6))
+	# Gondola in ferro con fascia d'ottone e oblo' illuminati.
+	var gondola := Vector3(-22.0, 2.0, 0.0)
+	_add_mesh(self, _box(Vector3(18.0, 5.0, 8.0)), _iron_mat(), gondola)
+	_add_mesh(self, _box(Vector3(18.4, 0.5, 8.4)), _brass_mat(), gondola + Vector3(0.0, 2.6, 0.0))
+	_add_mesh(self, _box(Vector3(18.4, 0.4, 8.4)), _brass_mat(), gondola + Vector3(0.0, -2.4, 0.0))
+	_add_portholes(gondola, Vector2(18.0, 8.0), 6, Color(1.0, 0.72, 0.35))
 	for z in [-3.5, 3.5]:
 		for x in [-28.0, -16.0]:
 			_add_cable(Vector3(x, 4.5, z), Vector3(x, 14.0, z * 2.0))
-	# Passerella verso il pad.
-	_add_mesh(self, _box(Vector3(6.0, 0.4, 3.0)), _mat(Color(0.3, 0.28, 0.26), 0.9), Vector3(-11.0, -0.2, 0.0))
-	# Pinne di coda.
-	_add_mesh(self, _box(Vector3(6.0, 8.0, 0.4)), _mat(envelope_color.darkened(0.25), 0.8), center + Vector3(29.0, 4.0, 0.0))
-	_add_mesh(self, _box(Vector3(6.0, 0.4, 9.0)), _mat(envelope_color.darkened(0.25), 0.8), center + Vector3(29.0, 0.0, 0.0))
+	# Passerella in ferro rivettato verso il pad.
+	_add_mesh(self, _box(Vector3(6.0, 0.4, 3.0)), _iron_mat(), Vector3(-11.0, -0.2, 0.0))
+	for x in [-13.5, -8.5]:
+		_add_mesh(self, _cylinder(0.08, 1.2), _brass_mat(), Vector3(x, 0.6, 1.4))
+		_add_mesh(self, _cylinder(0.08, 1.2), _brass_mat(), Vector3(x, 0.6, -1.4))
+	# Doppie eliche laterali.
+	for side in [-1.0, 1.0]:
+		var nacelle := center + Vector3(6.0, -10.0, side * 17.5)
+		_add_mesh(self, _cylinder(1.0, 4.0), _copper_mat(), nacelle, Vector3(0.0, 0.0, PI * 0.5))
+		_add_mesh(self, _box(Vector3(1.0, 0.4, 3.0)), _iron_mat(), nacelle + Vector3(0.0, 0.0, -side * 2.0))
+		_add_propeller(nacelle + Vector3(2.3, 0.0, 0.0), Vector3(0.0, PI * 0.5, 0.0), 3.2, 4, 3.0 * side)
+	# Cisterne sferiche in rame sotto la gondola.
+	for z in [-2.5, 2.5]:
+		_add_mesh(self, _sphere(1.6), _copper_mat(), gondola + Vector3(-5.0, -3.8, z))
+		_add_mesh(self, _torus(1.5, 1.7), _brass_mat(), gondola + Vector3(-5.0, -3.8, z))
+	# Pinne di coda in ferro con bordo d'ottone.
+	_add_mesh(self, _box(Vector3(6.0, 8.0, 0.4)), _iron_mat(), center + Vector3(29.0, 4.0, 0.0))
+	_add_mesh(self, _box(Vector3(6.0, 0.4, 9.0)), _iron_mat(), center + Vector3(29.0, 0.0, 0.0))
+	_add_mesh(self, _box(Vector3(6.2, 0.3, 0.5)), _brass_mat(), center + Vector3(29.0, 8.0, 0.0))
 
 
-## Causapscal-des-Profondeurs: bio-trawler organico, sacche gassose traslucide e tentacoli.
+## Causapscal-des-Profondeurs: bio-trawler organico. Sacche biologiche traslucide
+## imbragate in anelli d'ottone, argani in ferro, zavorra in rame, tentacoli con gabbie.
 func _build_bio_trawler() -> void:
 	var flesh := Color(0.36, 0.55, 0.38)
-	var bladder := Color(0.55, 0.78, 0.5, 0.82)
+	var bladder := Color(0.55, 0.78, 0.5, 0.8)
 	var lobes := [
 		[Vector3(-22.0, 22.0, 0.0), Vector3(20.0, 14.0, 18.0)],
 		[Vector3(-36.0, 18.0, 14.0), Vector3(12.0, 10.0, 11.0)],
@@ -211,10 +342,27 @@ func _build_bio_trawler() -> void:
 		[Vector3(-8.0, 24.0, -10.0), Vector3(9.0, 8.0, 9.0)],
 	]
 	for lobe in lobes:
-		_add_mesh(self, _sphere(1.0), _translucent(bladder), lobe[0], Vector3.ZERO, lobe[1])
-	# Nucleo carnoso e gondola organica.
-	_add_mesh(self, _sphere(1.0), _mat(flesh.darkened(0.2), 0.95), Vector3(-22.0, 4.0, 0.0), Vector3.ZERO, Vector3(12.0, 6.0, 9.0))
-	# Tentacoli-reti da strascico.
+		var c: Vector3 = lobe[0]
+		var sc: Vector3 = lobe[1]
+		_add_mesh(self, _sphere(1.0), _translucent(bladder), c, Vector3.ZERO, sc)
+		# Imbragatura: anello equatoriale e due anelli verticali d'ottone.
+		_add_mesh(self, _torus(0.98, 1.04), _brass_mat(), c, Vector3.ZERO, Vector3(sc.x, 1.0, sc.z))
+		_add_mesh(self, _torus(0.98, 1.03), _brass_mat(), c, Vector3(PI * 0.5, 0.0, 0.0), Vector3(sc.x, 1.0, sc.y))
+		_add_mesh(self, _torus(0.98, 1.03), _brass_mat(), c, Vector3(0.0, 0.0, PI * 0.5), Vector3(sc.y, 1.0, sc.z))
+	# Nucleo carnoso con piastre di ferro rivettate.
+	var core := Vector3(-22.0, 4.0, 0.0)
+	_add_mesh(self, _sphere(1.0), _mat(flesh.darkened(0.2), 0.95), core, Vector3.ZERO, Vector3(12.0, 6.0, 9.0))
+	_add_mesh(self, _box(Vector3(14.0, 1.0, 6.0)), _iron_mat(), core + Vector3(0.0, -5.0, 0.0))
+	# Argani industriali in ferro con tamburo d'ottone.
+	for z in [-6.0, 6.0]:
+		var winch := core + Vector3(6.0, -4.0, z)
+		_add_mesh(self, _box(Vector3(3.0, 2.0, 2.0)), _iron_mat(), winch)
+		_add_mesh(self, _cylinder(0.9, 2.4), _brass_mat(), winch + Vector3(0.0, 1.4, 0.0), Vector3(PI * 0.5, 0.0, 0.0))
+	# Cisterne di zavorra in rame.
+	for x in [-30.0, -14.0]:
+		_add_mesh(self, _cylinder(1.4, 5.0), _copper_mat(), Vector3(x, -2.0, 0.0), Vector3(PI * 0.5, 0.0, 0.0))
+		_add_mesh(self, _torus(1.3, 1.55), _brass_mat(), Vector3(x, -2.0, 0.0), Vector3(PI * 0.5, 0.0, 0.0))
+	# Tentacoli-reti da strascico con gabbie di raccolta d'ottone.
 	for i in range(9):
 		var angle := TAU * float(i) / 9.0
 		var base := Vector3(-22.0 + cos(angle) * 10.0, 0.0, sin(angle) * 8.0)
@@ -223,80 +371,170 @@ func _build_bio_trawler() -> void:
 		tendril.top_radius = 0.6
 		tendril.bottom_radius = 0.1
 		tendril.height = length
-		_add_mesh(self, tendril, _mat(flesh, 0.9), base + Vector3(0.0, -length * 0.5, 0.0),
-			Vector3(sin(angle) * 0.25, 0.0, cos(angle) * 0.25))
+		var tilt := Vector3(sin(angle) * 0.25, 0.0, cos(angle) * 0.25)
+		_add_mesh(self, tendril, _mat(flesh, 0.9), base + Vector3(0.0, -length * 0.5, 0.0), tilt)
+		if i % 2 == 0:
+			var cage_pos := base + Vector3(cos(angle) * length * 0.24, -length, -sin(angle) * length * 0.24)
+			for ring in range(3):
+				_add_mesh(self, _torus(0.9, 1.0), _brass_mat(), cage_pos + Vector3(0.0, ring * 0.7, 0.0), Vector3.ZERO, Vector3(1.2, 1.0, 1.2))
+			_add_mesh(self, _cylinder(0.05, 1.6), _brass_mat(), cage_pos + Vector3(0.0, 0.7, 0.0))
 	# Punti bioluminescenti.
 	for i in range(14):
 		var a := TAU * float(i) / 14.0
 		var p := Vector3(-22.0 + cos(a) * 19.0, 22.0 + sin(a * 2.0) * 6.0, sin(a) * 17.0)
 		_add_mesh(self, _sphere(0.8), _emissive(Color(0.5, 1.0, 0.75), 2.5), p)
-	# Peduncolo che collega il pad al nucleo.
+	# Peduncolo organico che collega il pad al nucleo.
 	_add_mesh(self, _box(Vector3(10.0, 1.2, 4.0)), _mat(flesh, 0.95), Vector3(-10.0, -0.6, 0.0))
 
 
-## Poste Saint-Laurent: stazione eolica/solare con anello rigido, pannelli e turbine.
+## Poste Saint-Laurent: anello in ottone/rame con ingranaggio rotante, turbine eoliche,
+## pannelli solari, bobine condensatrici in rame e cupola d'osservazione vetrata.
 func _build_colony_relay() -> void:
-	var metal := Color(0.72, 0.74, 0.78)
 	var hub := Vector3(-26.0, 10.0, 0.0)
-	var torus := TorusMesh.new()
-	torus.inner_radius = 16.0
-	torus.outer_radius = 19.0
-	torus.rings = 48
-	_add_mesh(self, torus, _mat(metal, 0.35, 0.6), hub)
-	_add_mesh(self, _sphere(1.0), _mat(Color(0.9, 0.9, 0.88), 0.4), hub + Vector3(0.0, 10.0, 0.0), Vector3.ZERO, Vector3(14.0, 8.0, 14.0))
-	_add_mesh(self, _box(Vector3(10.0, 6.0, 10.0)), _mat(metal.darkened(0.2), 0.5, 0.4), hub)
+	_add_mesh(self, _torus(16.0, 19.0), _brass_mat(), hub)
+	_add_mesh(self, _torus(15.4, 16.0), _copper_mat(), hub + Vector3(0.0, 0.8, 0.0))
+	_add_mesh(self, _sphere(1.0), _mat(Color(0.86, 0.84, 0.78), 0.45, 0.3), hub + Vector3(0.0, 10.0, 0.0), Vector3.ZERO, Vector3(14.0, 8.0, 14.0))
+	_add_mesh(self, _torus(0.98, 1.03), _brass_mat(), hub + Vector3(0.0, 10.0, 0.0), Vector3.ZERO, Vector3(14.0, 1.0, 14.0))
+	_add_mesh(self, _box(Vector3(10.0, 6.0, 10.0)), _iron_mat(), hub)
+	# Cupola d'osservazione vetrata con montanti d'ottone.
+	var dome := SphereMesh.new()
+	dome.radius = 4.5
+	dome.height = 4.5
+	dome.is_hemisphere = true
+	_add_mesh(self, dome, _glass_mat(), hub + Vector3(0.0, 3.0, 0.0))
+	for i in range(6):
+		var a := TAU * float(i) / 6.0
+		_add_mesh(self, _torus(4.45, 4.6), _brass_mat(), hub + Vector3(0.0, 3.0, 0.0), Vector3(PI * 0.5, a, 0.0), Vector3(1.0, 1.0, 1.0))
 	# Raggi e pannelli solari.
 	for i in range(6):
 		var a := TAU * float(i) / 6.0
 		var dir := Vector3(cos(a), 0.0, sin(a))
-		_add_mesh(self, _box(Vector3(16.0, 0.5, 0.5)), _mat(metal, 0.4, 0.6), hub + dir * 8.5, Vector3(0.0, -a, 0.0))
+		_add_mesh(self, _box(Vector3(16.0, 0.5, 0.5)), _brass_mat(), hub + dir * 8.5, Vector3(0.0, -a, 0.0))
 		_add_mesh(self, _box(Vector3(7.0, 0.2, 4.0)), _mat(Color(0.1, 0.16, 0.35), 0.15, 0.3), hub + dir * 17.5 + Vector3(0.0, 1.5, 0.0), Vector3(0.0, -a, 0.15))
+	# Ingranaggio rotante sotto il mozzo (asse verticale).
+	var gear := _add_spinner(hub + Vector3(0.0, -3.6, 0.0), Vector3(PI * 0.5, 0.0, 0.0), 0.6)
+	gear.name = "MainGear"
+	_add_mesh(gear, _cylinder(5.0, 0.8), _brass_mat(), Vector3.ZERO, Vector3(PI * 0.5, 0.0, 0.0))
+	for t in range(16):
+		var ta := TAU * float(t) / 16.0
+		_add_mesh(gear, _box(Vector3(1.0, 1.0, 0.8)), _brass_mat(), Vector3(cos(ta) * 5.3, sin(ta) * 5.3, 0.0), Vector3(0.0, 0.0, ta))
+	# Bobine condensatrici in rame.
+	for z in [-7.0, 7.0]:
+		var coil := hub + Vector3(6.0, 4.0, z)
+		_add_mesh(self, _cylinder(0.5, 5.0), _iron_mat(), coil)
+		for c in range(7):
+			_add_mesh(self, _torus(0.55, 0.85), _copper_mat(), coil + Vector3(0.0, -2.0 + c * 0.65, 0.0))
+		_add_mesh(self, _sphere(0.9), _emissive(Color(0.5, 0.85, 1.0), 2.0), coil + Vector3(0.0, 3.0, 0.0))
 	# Turbine eoliche controvento.
 	for z in [-12.0, 12.0]:
-		var rotor := Node3D.new()
-		rotor.position = hub + Vector3(-20.0, 4.0, z)
-		rotor.rotation = Vector3(0.0, PI * 0.5, 0.0)
-		add_child(rotor)
-		for b in range(3):
-			var blade := MeshInstance3D.new()
-			blade.mesh = _box(Vector3(0.6, 7.0, 0.15))
-			blade.material_override = _mat(Color(0.95, 0.95, 0.95), 0.5)
-			var ba := TAU * float(b) / 3.0
-			blade.position = Vector3(sin(ba) * 3.5, cos(ba) * 3.5, 0.0)
-			blade.rotation = Vector3(0.0, 0.0, -ba)
-			rotor.add_child(blade)
-		_spinners.append(rotor)
-	_add_mesh(self, _box(Vector3(8.0, 0.4, 3.0)), _mat(metal.darkened(0.3), 0.6, 0.4), Vector3(-12.0, -0.2, 0.0))
+		_add_mesh(self, _cylinder(0.5, 3.0), _copper_mat(), hub + Vector3(-18.6, 4.0, z), Vector3(0.0, 0.0, PI * 0.5))
+		_add_propeller(hub + Vector3(-20.0, 4.0, z), Vector3(0.0, PI * 0.5, 0.0), 3.5, 3, 1.8)
+	_add_mesh(self, _box(Vector3(8.0, 0.4, 3.0)), _iron_mat(), Vector3(-12.0, -0.2, 0.0))
 
 
-## Causapscal-des-Vents: grande aerostato amministrativo a piu' ponti.
+## Causapscal-des-Vents: grande dirigibile vittoriano multiponte con costolature d'ottone,
+## balaustre, doppie eliche controrotanti, doppi camini di sfiato e guglia sommitale.
 func _build_colony_aerostat() -> void:
-	var white := Color(0.93, 0.92, 0.88)
+	var white := Color(0.9, 0.88, 0.82)
 	var center := Vector3(-34.0, 30.0, 0.0)
-	_add_mesh(self, _sphere(1.0), _mat(white, 0.35), center, Vector3.ZERO, Vector3(40.0, 18.0, 24.0))
+	_add_mesh(self, _sphere(1.0), _mat(white, 0.45, 0.1), center, Vector3.ZERO, Vector3(40.0, 18.0, 24.0))
+	for i in range(7):
+		var x := -0.85 + i * 0.283
+		var r := sqrt(maxf(1.0 - x * x, 0.05))
+		_add_mesh(self, _torus(0.97, 1.02), _brass_mat(), center + Vector3(x * 40.0, 0.0, 0.0),
+			Vector3(0.0, 0.0, PI * 0.5), Vector3(r * 18.2, 1.0, r * 24.2))
+	for m in range(3):
+		var tilt := PI * 0.5 + (float(m) - 1.0) * 0.5
+		_add_mesh(self, _torus(0.985, 1.015), _brass_mat(), center, Vector3(tilt, 0.0, 0.0), Vector3(40.3, 1.0, 21.0))
+	# Ponti con balaustre e finestre illuminate.
 	for i in range(3):
+		var deck_y := 1.0 + i * 3.4
+		var radius := 15.0 - i * 3.0
 		var deck := CylinderMesh.new()
-		deck.top_radius = 15.0 - i * 3.0
-		deck.bottom_radius = 15.5 - i * 3.0
+		deck.top_radius = radius
+		deck.bottom_radius = radius + 0.5
 		deck.height = 3.0
 		deck.radial_segments = 32
-		_add_mesh(self, deck, _mat(Color(0.6, 0.63, 0.7), 0.4, 0.5), Vector3(-34.0, 1.0 + i * 3.4, 0.0))
-		# Finestre illuminate.
+		_add_mesh(self, deck, _iron_mat(), Vector3(-34.0, deck_y, 0.0))
+		_add_mesh(self, _torus(radius + 0.4, radius + 0.6), _brass_mat(), Vector3(-34.0, deck_y + 2.4, 0.0))
 		for w in range(12):
 			var a := TAU * float(w) / 12.0
-			var r := 15.2 - i * 3.0
-			_add_mesh(self, _box(Vector3(1.2, 0.8, 0.2)), _emissive(Color(1.0, 0.88, 0.6), 1.8),
-				Vector3(-34.0 + cos(a) * r, 1.0 + i * 3.4, sin(a) * r), Vector3(0.0, -a + PI * 0.5, 0.0))
-	# Antenna e luci di posizione.
-	_add_mesh(self, _box(Vector3(0.4, 14.0, 0.4)), _mat(Color(0.5, 0.5, 0.55), 0.4, 0.7), center + Vector3(0.0, 24.0, 0.0))
-	_add_mesh(self, _sphere(0.6), _emissive(Color(1.0, 0.2, 0.2), 3.0), center + Vector3(0.0, 31.0, 0.0))
+			var px := -34.0 + cos(a) * (radius + 0.5)
+			var pz := sin(a) * (radius + 0.5)
+			_add_mesh(self, _cylinder(0.08, 0.9), _brass_mat(), Vector3(px, deck_y + 1.95, pz))
+			_add_mesh(self, _cylinder(0.45, 0.2), _emissive(Color(1.0, 0.85, 0.55), 1.8),
+				Vector3(-34.0 + cos(a) * (radius + 0.2), deck_y, sin(a) * (radius + 0.2)), Vector3(PI * 0.5, -a + PI * 0.5, 0.0))
+	# Doppie eliche controrotanti a poppa.
+	for side in [-1.0, 1.0]:
+		var nacelle := center + Vector3(36.0, -6.0, side * 10.0)
+		_add_mesh(self, _cylinder(1.4, 6.0), _copper_mat(), nacelle, Vector3(0.0, 0.0, PI * 0.5))
+		_add_mesh(self, _torus(1.3, 1.6), _brass_mat(), nacelle, Vector3(0.0, 0.0, PI * 0.5))
+		_add_propeller(nacelle + Vector3(3.4, 0.0, 0.0), Vector3(0.0, PI * 0.5, 0.0), 4.5, 4, 2.6 * side)
+	# Doppi camini di sfiato in rame.
+	for z in [-4.0, 4.0]:
+		var stack := center + Vector3(10.0, 18.0, z)
+		_add_mesh(self, _cylinder(1.1, 7.0), _copper_mat(), stack)
+		_add_mesh(self, _torus(1.0, 1.4), _brass_mat(), stack + Vector3(0.0, 3.4, 0.0))
+		_add_mesh(self, _cylinder(0.9, 0.3), _mat(Color(0.05, 0.05, 0.05), 0.9), stack + Vector3(0.0, 3.55, 0.0))
+	# Guglia sommitale con luce di posizione.
+	var spire := CylinderMesh.new()
+	spire.top_radius = 0.0
+	spire.bottom_radius = 1.2
+	spire.height = 14.0
+	_add_mesh(self, spire, _brass_mat(), center + Vector3(0.0, 24.0, 0.0))
+	_add_mesh(self, _sphere(0.6), _emissive(Color(1.0, 0.2, 0.2), 3.0), center + Vector3(0.0, 31.4, 0.0))
 	for x in [-38.0, 38.0]:
 		_add_mesh(self, _sphere(0.5), _emissive(Color(0.6, 0.8, 1.0), 2.5), center + Vector3(x, 0.0, 0.0))
-	# Cavi di sospensione.
 	for z in [-10.0, 10.0]:
 		for x in [-46.0, -22.0]:
 			_add_cable(Vector3(x, 8.0, z), Vector3(x, 16.0, z * 1.6))
-	_add_mesh(self, _box(Vector3(14.0, 0.5, 4.0)), _mat(Color(0.55, 0.58, 0.64), 0.5, 0.4), Vector3(-15.0, -0.25, 0.0))
+	_add_mesh(self, _box(Vector3(14.0, 0.5, 4.0)), _iron_mat(), Vector3(-15.0, -0.25, 0.0))
+
+
+# --- Elementi steampunk riutilizzabili ----------------------------------------------
+
+## Nodo rotante (asse locale Z) registrato in _spinners.
+func _add_spinner(pos: Vector3, rot: Vector3, speed: float) -> Node3D:
+	var node := Node3D.new()
+	node.position = pos
+	node.rotation = rot
+	add_child(node)
+	_spinners.append(node)
+	_spinner_speeds.append(speed)
+	return node
+
+
+## Elica a `blades` pale d'ottone con mozzo in rame; ruota attorno all'asse locale Z.
+func _add_propeller(pos: Vector3, rot: Vector3, blade_len: float, blades: int, speed: float) -> Node3D:
+	var rotor := _add_spinner(pos, rot, speed)
+	rotor.name = "Propeller_%d" % _spinners.size()
+	_add_mesh(rotor, _sphere(0.6), _copper_mat(), Vector3.ZERO)
+	for b in range(blades):
+		var ba := TAU * float(b) / float(blades)
+		_add_mesh(rotor, _box(Vector3(0.7, blade_len, 0.12)), _brass_mat(),
+			Vector3(sin(ba) * blade_len * 0.5, cos(ba) * blade_len * 0.5, 0.0), Vector3(0.0, 0.25, -ba))
+	return rotor
+
+
+## Fila di oblo' illuminati su un lato lungo di un volume (centro, dimensioni XZ).
+func _add_portholes(center: Vector3, footprint: Vector2, count: int, color: Color) -> void:
+	for i in range(count):
+		var x := center.x - footprint.x * 0.4 + footprint.x * 0.8 * float(i) / float(maxi(count - 1, 1))
+		for side in [-1.0, 1.0]:
+			var p := Vector3(x, center.y + 0.4, center.z + side * (footprint.y * 0.5 + 0.05))
+			_add_mesh(self, _cylinder(0.55, 0.12), _emissive(color, 2.0), p, Vector3(PI * 0.5, 0.0, 0.0))
+			_add_mesh(self, _torus(0.5, 0.7), _brass_mat(), p, Vector3(PI * 0.5, 0.0, 0.0))
+
+
+func _add_pipe(parent: Node3D, from: Vector3, to: Vector3, material: Material) -> void:
+	var length := from.distance_to(to)
+	if length < 0.01:
+		return
+	var mi := _add_mesh(parent, _cylinder(0.18, length), material, (from + to) * 0.5)
+	var dir := (to - from).normalized()
+	var axis := Vector3.UP.cross(dir)
+	if axis.length_squared() > 0.000001:
+		mi.basis = Basis(axis.normalized(), Vector3.UP.angle_to(dir))
 
 
 # --- Helper mesh/materiali --------------------------------------------------------
@@ -366,4 +604,41 @@ func _translucent(color: Color) -> StandardMaterial3D:
 	m.cull_mode = BaseMaterial3D.CULL_DISABLED
 	m.rim_enabled = true
 	m.rim = 0.6
+	return m
+
+
+func _cylinder(radius: float, height: float) -> CylinderMesh:
+	var m := CylinderMesh.new()
+	m.top_radius = radius
+	m.bottom_radius = radius
+	m.height = height
+	m.radial_segments = 16
+	return m
+
+
+func _torus(inner: float, outer: float) -> TorusMesh:
+	var m := TorusMesh.new()
+	m.inner_radius = inner
+	m.outer_radius = outer
+	m.rings = 32
+	m.ring_segments = 8
+	return m
+
+
+func _brass_mat() -> StandardMaterial3D:
+	return _mat(Color(0.78, 0.58, 0.26), 0.35, 0.85)
+
+
+func _copper_mat() -> StandardMaterial3D:
+	return _mat(Color(0.72, 0.4, 0.22), 0.4, 0.8)
+
+
+func _iron_mat() -> StandardMaterial3D:
+	return _mat(Color(0.24, 0.23, 0.24), 0.6, 0.7)
+
+
+func _glass_mat() -> StandardMaterial3D:
+	var m := _mat(Color(0.7, 0.85, 0.9, 0.35), 0.05, 0.2)
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
 	return m

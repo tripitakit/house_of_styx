@@ -6,39 +6,53 @@ extends RefCounted
 ## bilancio termico, usura da acido solforico, rifornimento e condizioni di morte.
 ## Tutte le grandezze sono percentuali in [0, 100]; i tassi sono in %/s.
 
-enum Status { ALIVE, OVERHEAT, HYPOXIA }
+enum Status { ALIVE, OVERHEAT, HYPOXIA, IMPACT }
 
 const RESOURCE_MAX: float = 100.0
 
-# --- Bilancio termico -------------------------------------------------------
+# --- Urti strutturali (velocita' normale d'impatto effettiva, m/s) ---
+const IMPACT_SAFE_SPEED_MS: float = 6.0
+const IMPACT_LETHAL_SPEED_MS: float = 38.0
+const IMPACT_WEAR_MIN: float = 8.0
+const IMPACT_WEAR_MAX: float = 55.0
+const IMPACT_O2_LOSS_MIN: float = 3.0
+const IMPACT_O2_LOSS_MAX: float = 22.0
+const IMPACT_ENERGY_LOSS_MIN: float = 2.0
+const IMPACT_ENERGY_LOSS_MAX: float = 15.0
+
+# --- Bilancio termico (~3x piu' lento sotto 44 km, equilibrio invariato a ~107 C) ---
 ## Oltre questa temperatura esterna la tuta inizia ad assorbire calore (~49.3 km).
 const HEAT_THRESHOLD_C: float = 80.0
 ## Flusso termico entrante per ogni grado sopra la soglia.
-const HEAT_GAIN_PER_C: float = 0.4
+const HEAT_GAIN_PER_C: float = 0.14
 ## Oltre questa temperatura (~44 km) il carico termico accelera e supera sempre il raffreddamento.
 const LETHAL_TEMP_C: float = 117.0
-const LETHAL_HEAT_BASE: float = 1.0
-const LETHAL_HEAT_GAIN_PER_C: float = 0.2
+const LETHAL_HEAT_BASE: float = 0.45
+const LETHAL_HEAT_GAIN_PER_C: float = 0.08
 ## Dissipazione passiva (sempre attiva).
-const PASSIVE_COOLING: float = 2.0
+const PASSIVE_COOLING: float = 0.7
 ## Raffreddamento attivo massimo (richiede energia). Passivo + attivo compensano fino a ~107 C.
-const ACTIVE_COOLING_MAX: float = 9.0
+const ACTIVE_COOLING_MAX: float = 3.1
 ## Con acid_wear = 100 il raffreddamento perde il 30% di efficienza.
 const ACID_COOLING_PENALTY: float = 0.3
 const OVERHEAT_WARNING_HEAT: float = 50.0
 
-# --- Energia -----------------------------------------------------------------
-const IDLE_ENERGY_RATE: float = 0.05
-const THRUST_ENERGY_RATE: float = 0.7
-const COOLING_ENERGY_RATE: float = 0.4
+# --- Energia (~3x autonomia) --------------------------------------------------
+const IDLE_ENERGY_RATE: float = 0.02
+const THRUST_ENERGY_RATE: float = 0.24
+const COOLING_ENERGY_RATE: float = 0.14
 
-# --- Ossigeno ----------------------------------------------------------------
-const OXYGEN_RATE: float = 0.45
-const OXYGEN_HEAT_MULTIPLIER: float = 1.35
+# --- Ossigeno (~3x autonomia: ~667 s) ------------------------------------------
+const OXYGEN_RATE: float = 0.15
+const OXYGEN_HEAT_MULTIPLIER: float = 1.25
 const OXYGEN_HEAT_THRESHOLD: float = 50.0
 
-# --- Pallone di sicurezza ---------------------------------------------------
-const BALLOON_GAS_RATE: float = 4.5
+# --- Pallone a circuito chiuso con le bombole O2 (zero perdita di gas) -------
+const BALLOON_GAS_RATE: float = 0.0
+## Ossigeno trasferito dalle bombole al pallone al dispiegamento (restituito alla chiusura).
+const BALLOON_O2_COST: float = 15.0
+## Ossigeno minimo nelle bombole per poter dispiegare il pallone.
+const BALLOON_MIN_O2: float = 16.0
 const BALLOON_MIN_GAS: float = 5.0
 
 # --- Acido e rifornimento ---------------------------------------------------
@@ -52,6 +66,8 @@ var balloon_gas: float = 100.0
 var suit_heat: float = 0.0
 var acid_wear: float = 0.0
 var status: int = Status.ALIVE
+## Ossigeno in prestito al pallone (0 = pallone chiuso); torna alle bombole con retract_balloon().
+var balloon_stored_o2: float = 0.0
 
 ## Diagnostica dell'ultimo step (per HUD e test).
 var last_heat_in: float = 0.0
@@ -65,6 +81,7 @@ func reset() -> void:
 	suit_heat = 0.0
 	acid_wear = 0.0
 	status = Status.ALIVE
+	balloon_stored_o2 = 0.0
 	last_heat_in = 0.0
 	last_cooling = 0.0
 
@@ -110,8 +127,8 @@ func step(dt: float, atmo: Dictionary, thrust_ratio: float, balloon_active: bool
 		o2_rate *= OXYGEN_HEAT_MULTIPLIER
 	oxygen = clampf(oxygen - o2_rate * dt, 0.0, RESOURCE_MAX)
 
-	# --- Pallone ---
-	if balloon_active and balloon_gas > 0.0:
+	# --- Pallone: circuito chiuso, nessuna perdita di gas (BALLOON_GAS_RATE = 0) ---
+	if balloon_active and BALLOON_GAS_RATE > 0.0 and balloon_gas > 0.0:
 		balloon_gas = clampf(balloon_gas - BALLOON_GAS_RATE * dt, 0.0, RESOURCE_MAX)
 
 	# --- Acido ---
@@ -125,15 +142,30 @@ func step(dt: float, atmo: Dictionary, thrust_ratio: float, balloon_active: bool
 	return status
 
 
-func refuel(dt: float, rate_multiplier: float = 1.0) -> void:
+## profile: moltiplicatori per risorsa ("energy", "oxygen", "balloon_gas", "cooling",
+## "acid_repair"); chiave assente = 1.0 (profile vuoto = rifornimento completo da habitat).
+func refuel(dt: float, rate_multiplier: float = 1.0, profile: Dictionary = {}) -> void:
 	if is_nan(dt) or dt <= 0.0 or is_nan(rate_multiplier):
 		return
 	var k := dt * maxf(rate_multiplier, 0.0)
-	energy = clampf(energy + REFUEL_RATE * k, 0.0, RESOURCE_MAX)
-	oxygen = clampf(oxygen + REFUEL_RATE * k, 0.0, RESOURCE_MAX)
-	balloon_gas = clampf(balloon_gas + REFUEL_RATE * k, 0.0, RESOURCE_MAX)
-	suit_heat = clampf(suit_heat - RECOVERY_RATE * k, 0.0, RESOURCE_MAX)
-	acid_wear = clampf(acid_wear - RECOVERY_RATE * k, 0.0, RESOURCE_MAX)
+	energy = clampf(energy + REFUEL_RATE * k * _profile_rate(profile, "energy"), 0.0, RESOURCE_MAX)
+	oxygen = clampf(oxygen + REFUEL_RATE * k * _profile_rate(profile, "oxygen"), 0.0, RESOURCE_MAX)
+	balloon_gas = clampf(balloon_gas + REFUEL_RATE * k * _profile_rate(profile, "balloon_gas"), 0.0, RESOURCE_MAX)
+	suit_heat = clampf(suit_heat - RECOVERY_RATE * k * _profile_rate(profile, "cooling"), 0.0, RESOURCE_MAX)
+	acid_wear = clampf(acid_wear - RECOVERY_RATE * k * _profile_rate(profile, "acid_repair"), 0.0, RESOURCE_MAX)
+
+
+## Moltiplicatore di una risorsa: >= 0; valori non numerici o non finiti -> 0 (nessun rifornimento).
+static func _profile_rate(profile: Dictionary, key: String) -> float:
+	if not profile.has(key):
+		return 1.0
+	var v: Variant = profile[key]
+	if not (v is float or v is int):
+		return 0.0
+	var f := float(v)
+	if is_nan(f) or is_inf(f):
+		return 0.0
+	return maxf(f, 0.0)
 
 
 func can_use_thrust() -> bool:
@@ -141,7 +173,25 @@ func can_use_thrust() -> bool:
 
 
 func can_deploy_balloon() -> bool:
-	return status == Status.ALIVE and balloon_gas > BALLOON_MIN_GAS
+	return status == Status.ALIVE and (balloon_stored_o2 > 0.0 or oxygen >= BALLOON_MIN_O2)
+
+
+## Dispiega il pallone: trasferisce BALLOON_O2_COST % di ossigeno dalle bombole al pallone.
+## Fallisce (false) da morto, con pallone gia' gonfio o con ossigeno < BALLOON_MIN_O2.
+func deploy_balloon() -> bool:
+	if status != Status.ALIVE or balloon_stored_o2 > 0.0 or oxygen < BALLOON_MIN_O2:
+		return false
+	oxygen = clampf(oxygen - BALLOON_O2_COST, 0.0, RESOURCE_MAX)
+	balloon_stored_o2 = BALLOON_O2_COST
+	return true
+
+
+## Chiude il pallone e restituisce tutto l'ossigeno prestato alle bombole. Ritorna la quota resa.
+func retract_balloon() -> float:
+	var returned := balloon_stored_o2
+	balloon_stored_o2 = 0.0
+	oxygen = clampf(oxygen + returned, 0.0, RESOURCE_MAX)
+	return returned
 
 
 func is_overheating_warning() -> bool:
@@ -161,6 +211,29 @@ func kill(cause: int) -> void:
 		suit_heat = RESOURCE_MAX
 	elif cause == Status.HYPOXIA:
 		oxygen = 0.0
+	elif cause == Status.IMPACT:
+		acid_wear = RESOURCE_MAX
+
+
+## Urto contro una struttura: sotto 6 m/s nessun danno; tra 6 e 38 m/s usura della tuta e
+## perdite d'urto di O2 ed energia proporzionali; da 38 m/s cedimento strutturale (IMPACT).
+func apply_impact(effective_speed_ms: float) -> Dictionary:
+	var none := {"damaged": false, "severity": 0.0, "lethal": false}
+	if status != Status.ALIVE or is_nan(effective_speed_ms) or effective_speed_ms < IMPACT_SAFE_SPEED_MS:
+		return none
+	if effective_speed_ms >= IMPACT_LETHAL_SPEED_MS:
+		acid_wear = RESOURCE_MAX
+		status = Status.IMPACT
+		return {"damaged": true, "severity": 1.0, "lethal": true}
+	var sev := clampf((effective_speed_ms - IMPACT_SAFE_SPEED_MS) / (IMPACT_LETHAL_SPEED_MS - IMPACT_SAFE_SPEED_MS), 0.0, 1.0)
+	acid_wear = minf(acid_wear + lerpf(IMPACT_WEAR_MIN, IMPACT_WEAR_MAX, sev), RESOURCE_MAX)
+	oxygen = maxf(oxygen - lerpf(IMPACT_O2_LOSS_MIN, IMPACT_O2_LOSS_MAX, sev), 0.0)
+	energy = maxf(energy - lerpf(IMPACT_ENERGY_LOSS_MIN, IMPACT_ENERGY_LOSS_MAX, sev), 0.0)
+	if oxygen <= 0.0:
+		status = Status.HYPOXIA
+	elif acid_wear >= RESOURCE_MAX and sev >= 0.65:
+		status = Status.IMPACT
+	return {"damaged": true, "severity": sev, "lethal": status != Status.ALIVE}
 
 
 func cooling_efficiency() -> float:
@@ -184,6 +257,8 @@ static func status_name(value: int) -> String:
 			return "OVERHEAT"
 		Status.HYPOXIA:
 			return "HYPOXIA"
+		Status.IMPACT:
+			return "IMPACT"
 		_:
 			return "ALIVE"
 

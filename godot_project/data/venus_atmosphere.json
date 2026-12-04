@@ -27,20 +27,86 @@
     "dock_max_speed_ms": 18.0
   },
   "layers": [
-    { "alt_km": 40.0, "temp_c": 143.0, "pressure_bar": 3.55, "density_kg_m3": 4.45,  "wind_speed_ms": 45.0,  "acid_intensity": 0.30, "fog_color_hex": "#7a220c", "fog_density": 0.0140 },
-    { "alt_km": 45.0, "temp_c": 110.0, "pressure_bar": 2.01, "density_kg_m3": 2.73,  "wind_speed_ms": 55.0,  "acid_intensity": 0.75, "fog_color_hex": "#9e4414", "fog_density": 0.0105 },
-    { "alt_km": 50.0, "temp_c": 75.0,  "pressure_bar": 1.08, "density_kg_m3": 1.62,  "wind_speed_ms": 65.0,  "acid_intensity": 0.95, "fog_color_hex": "#c97e24", "fog_density": 0.0075 },
-    { "alt_km": 55.0, "temp_c": 27.0,  "pressure_bar": 0.53, "density_kg_m3": 0.94,  "wind_speed_ms": 75.0,  "acid_intensity": 0.65, "fog_color_hex": "#dfc05a", "fog_density": 0.0048 },
-    { "alt_km": 60.0, "temp_c": -10.0, "pressure_bar": 0.24, "density_kg_m3": 0.47,  "wind_speed_ms": 90.0,  "acid_intensity": 0.30, "fog_color_hex": "#ece09a", "fog_density": 0.0028 },
-    { "alt_km": 65.0, "temp_c": -30.0, "pressure_bar": 0.10, "density_kg_m3": 0.21,  "wind_speed_ms": 100.0, "acid_intensity": 0.10, "fog_color_hex": "#f4f0cc", "fog_density": 0.0014 },
-    { "alt_km": 70.0, "temp_c": -43.0, "pressure_bar": 0.04, "density_kg_m3": 0.085, "wind_speed_ms": 108.0, "acid_intensity": 0.02, "fog_color_hex": "#fbfbe8", "fog_density": 0.0006 }
+    {
+      "alt_km": 40.0,
+      "temp_c": 143.0,
+      "pressure_bar": 3.55,
+      "density_kg_m3": 4.45,
+      "wind_speed_ms": 45.0,
+      "acid_intensity": 0.3,
+      "fog_color_hex": "#7a220c",
+      "fog_density": 0.014
+    },
+    {
+      "alt_km": 45.0,
+      "temp_c": 110.0,
+      "pressure_bar": 2.01,
+      "density_kg_m3": 2.73,
+      "wind_speed_ms": 55.0,
+      "acid_intensity": 0.75,
+      "fog_color_hex": "#9e4414",
+      "fog_density": 0.0105
+    },
+    {
+      "alt_km": 50.0,
+      "temp_c": 75.0,
+      "pressure_bar": 1.08,
+      "density_kg_m3": 1.62,
+      "wind_speed_ms": 65.0,
+      "acid_intensity": 0.95,
+      "fog_color_hex": "#c97e24",
+      "fog_density": 0.0075
+    },
+    {
+      "alt_km": 55.0,
+      "temp_c": 27.0,
+      "pressure_bar": 0.53,
+      "density_kg_m3": 0.94,
+      "wind_speed_ms": 75.0,
+      "acid_intensity": 0.65,
+      "fog_color_hex": "#dfc05a",
+      "fog_density": 0.0048
+    },
+    {
+      "alt_km": 60.0,
+      "temp_c": -10.0,
+      "pressure_bar": 0.24,
+      "density_kg_m3": 0.47,
+      "wind_speed_ms": 90.0,
+      "acid_intensity": 0.3,
+      "fog_color_hex": "#ece09a",
+      "fog_density": 0.0028
+    },
+    {
+      "alt_km": 65.0,
+      "temp_c": -30.0,
+      "pressure_bar": 0.1,
+      "density_kg_m3": 0.21,
+      "wind_speed_ms": 100.0,
+      "acid_intensity": 0.1,
+      "fog_color_hex": "#f4f0cc",
+      "fog_density": 0.0014
+    },
+    {
+      "alt_km": 70.0,
+      "temp_c": -43.0,
+      "pressure_bar": 0.04,
+      "density_kg_m3": 0.085,
+      "wind_speed_ms": 108.0,
+      "acid_intensity": 0.02,
+      "fog_color_hex": "#fbfbe8",
+      "fog_density": 0.0006
+    }
   ],
   "habitats": [
     {
       "id": "relais_daquillon",
       "name": "Relais D'Aquillon",
       "alt_km": 52.0,
-      "pos_xz": [0.0, 0.0],
+      "pos_xz": [
+        0.0,
+        0.0
+      ],
       "style": "frontier_aerostat",
       "is_spawn": true,
       "description": "Avamposto familiare dei coureurs des vents nella fascia temperata (~1 bar)."
@@ -49,7 +115,10 @@
       "id": "causapscal_profondeurs",
       "name": "Causapscal-des-Profondeurs",
       "alt_km": 46.0,
-      "pos_xz": [320.0, -240.0],
+      "pos_xz": [
+        320.0,
+        -240.0
+      ],
       "style": "bio_trawler",
       "is_spawn": false,
       "description": "Aerostato biologico della famiglia D'Aquillon nelle profondita' calde e acide."
@@ -58,7 +127,10 @@
       "id": "poste_saint_laurent",
       "name": "Poste Saint-Laurent",
       "alt_km": 56.0,
-      "pos_xz": [-360.0, -280.0],
+      "pos_xz": [
+        -360.0,
+        -280.0
+      ],
       "style": "colony_relay",
       "is_spawn": false,
       "description": "Stazione eolica/solare intermedia de La Colonie."
@@ -67,10 +139,137 @@
       "id": "causapscal_vents",
       "name": "Causapscal-des-Vents",
       "alt_km": 61.5,
-      "pos_xz": [120.0, -620.0],
+      "pos_xz": [
+        120.0,
+        -620.0
+      ],
       "style": "colony_aerostat",
       "is_spawn": false,
       "description": "Grande aerostato amministrativo superiore vicino al limite di rarefazione."
     }
-  ]
+  ],
+  "weather_cells": [
+    {
+      "id": "styx_maelstrom",
+      "kind": "storm_vortex",
+      "pos_xz": [
+        200.0,
+        -40.0
+      ],
+      "alt_km": 46.5,
+      "radius_m": 150.0,
+      "height_km": 6.0,
+      "vertical_ms": -6.5,
+      "swirl_ms": 14.0,
+      "lightning_rate": 0.45,
+      "description": "Maelstrom elettrico discendente nelle Profondita': trascina verso il calore."
+    },
+    {
+      "id": "aquillon_cyclone",
+      "kind": "storm_vortex",
+      "pos_xz": [
+        -130.0,
+        -390.0
+      ],
+      "alt_km": 47.5,
+      "radius_m": 130.0,
+      "height_km": 5.0,
+      "vertical_ms": 6.0,
+      "swirl_ms": 12.0,
+      "lightning_rate": 0.38,
+      "description": "Ciclone temporalesco ascendente tra le nubi di acido solforico."
+    },
+    {
+      "id": "colonne_thermique_nord",
+      "kind": "updraft",
+      "pos_xz": [
+        70.0,
+        -330.0
+      ],
+      "alt_km": 53.0,
+      "radius_m": 90.0,
+      "height_km": 8.0,
+      "vertical_ms": 10.5,
+      "swirl_ms": 2.0,
+      "lightning_rate": 0.0,
+      "description": "Colonna termica sulla rotta verso Causapscal-des-Vents: salita gratuita."
+    },
+    {
+      "id": "colonne_thermique_ouest",
+      "kind": "updraft",
+      "pos_xz": [
+        -220.0,
+        -120.0
+      ],
+      "alt_km": 50.5,
+      "radius_m": 80.0,
+      "height_km": 6.0,
+      "vertical_ms": 9.0,
+      "swirl_ms": 3.0,
+      "lightning_rate": 0.0,
+      "description": "Colonna termica verso Poste Saint-Laurent."
+    },
+    {
+      "id": "chute_des_profondeurs",
+      "kind": "downdraft",
+      "pos_xz": [
+        260.0,
+        -400.0
+      ],
+      "alt_km": 49.0,
+      "radius_m": 100.0,
+      "height_km": 5.0,
+      "vertical_ms": -10.0,
+      "swirl_ms": 4.0,
+      "lightning_rate": 0.1,
+      "description": "Corrente discensionale pericolosa che spinge verso la zona termica letale."
+    }
+  ],
+  "ecosystem": {
+    "solo_floaters": [
+      { "id": "floater_leviathan_styx", "name": "Floater Leviatano", "alt_km": 53.2, "pos_xz": [85.0, -95.0], "radius_m": 24.0, "drift_radius_m": 45.0, "drift_speed_ms": 2.2 },
+      { "id": "floater_solitaire_haut", "name": "Floater Solitario", "alt_km": 57.5, "pos_xz": [-190.0, -340.0], "radius_m": 12.5, "drift_radius_m": 55.0, "drift_speed_ms": 3.0 },
+      { "id": "floater_jeune_errant", "name": "Piccolo Floater Errante", "alt_km": 51.2, "pos_xz": [-95.0, -60.0], "radius_m": 5.2, "drift_radius_m": 35.0, "drift_speed_ms": 3.8 }
+    ],
+    "floater_flocks": [
+      {
+        "id": "flock_brume_doree", "name": "Branco Brume Dorée", "alt_km": 54.0, "center_xz": [-180.0, -180.0], "drift_radius_m": 75.0, "drift_speed_ms": 3.2,
+        "members": [
+          { "offset": [0.0, 0.0, 0.0], "radius_m": 16.5 },
+          { "offset": [36.0, 4.0, -24.0], "radius_m": 9.5 },
+          { "offset": [-32.0, -3.0, -18.0], "radius_m": 6.0 },
+          { "offset": [18.0, 7.0, 32.0], "radius_m": 4.8 },
+          { "offset": [-22.0, -5.0, 28.0], "radius_m": 11.0 }
+        ]
+      },
+      {
+        "id": "flock_soufre_profond", "name": "Branco del Solfo", "alt_km": 49.2, "center_xz": [190.0, -290.0], "drift_radius_m": 65.0, "drift_speed_ms": 2.8,
+        "members": [
+          { "offset": [0.0, 0.0, 0.0], "radius_m": 19.0 },
+          { "offset": [-42.0, 5.0, -20.0], "radius_m": 8.0 },
+          { "offset": [38.0, -4.0, 22.0], "radius_m": 5.5 },
+          { "offset": [12.0, 6.0, -42.0], "radius_m": 12.0 }
+        ]
+      }
+    ],
+    "trawler_groups": [
+      {
+        "id": "herd_daquillon_profondeurs", "name": "Mandria D'Aquillon", "alt_km": 47.4, "center_xz": [235.0, -145.0], "drift_radius_m": 55.0, "drift_speed_ms": 2.0,
+        "members": [
+          { "offset": [0.0, 0.0, 0.0], "radius_m": 14.5 },
+          { "offset": [-48.0, 3.0, -34.0], "radius_m": 12.0 },
+          { "offset": [44.0, -2.5, -28.0], "radius_m": 11.0 }
+        ]
+      },
+      {
+        "id": "herd_st_laurent_temperate", "name": "Convoglio Trawler Saint-Laurent", "alt_km": 51.0, "center_xz": [125.0, -255.0], "drift_radius_m": 60.0, "drift_speed_ms": 2.4,
+        "members": [
+          { "offset": [0.0, 0.0, 0.0], "radius_m": 15.0 },
+          { "offset": [-45.0, 4.0, 30.0], "radius_m": 12.5 },
+          { "offset": [42.0, -3.0, 26.0], "radius_m": 11.5 },
+          { "offset": [-8.0, 5.5, -48.0], "radius_m": 13.0 }
+        ]
+      }
+    ]
+  }
 }
