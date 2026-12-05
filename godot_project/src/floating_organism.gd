@@ -41,17 +41,26 @@ const FLOATER_SAC: Color = Color(0.86, 0.64, 0.24)         # lobi periferici opa
 const FLOATER_VEIN: Color = Color(0.55, 1.0, 0.45)         # venature bioluminescenti
 const TRAWLER_SKIN: Color = Color(0.24, 0.34, 0.27)        # pelle coriacea verde-ardesia opaca
 const TRAWLER_LOBE: Color = Color(0.32, 0.44, 0.33)        # sacche aerostatiche laterali opache
+const TRAWLER_BATHY_SKIN: Color = Color(0.16, 0.27, 0.34)  # blu-ardesia corazzato da abisso
+const TRAWLER_SIPHON_SKIN: Color = Color(0.32, 0.36, 0.20) # bio-convoglio verde-oliva
+const TRAWLER_SIPHON_SAC: Color = Color(0.58, 0.44, 0.22)  # camere e pinne ocra-bronzo
+const TRAWLER_BRIG_SKIN: Color = Color(0.20, 0.32, 0.26)   # brigantino verde abissale
 const PORTHOLE_COLOR: Color = Color(1.0, 0.78, 0.36)
 const PORTHOLE_ENERGY: float = 2.2
 const IRON_COLOR: Color = Color(0.22, 0.21, 0.2)
 const TRAWLER_LOBE_COUNT: int = 4
 const BRASS_COLOR: Color = Color(0.78, 0.58, 0.26)
 const COPPER_COLOR: Color = Color(0.72, 0.38, 0.2)
+## Velocita' di rotazione delle eliche del batiscafo (rad/s).
+const BATHY_PROP_SPEED: float = 3.2
 
 var organism_id: String = "organism"
 var display_name: String = "Wild Floater"
 var organism_kind: String = "wild_floater"   # "wild_floater" | "trawler"
 var group_id: String = ""                    # "" se singolo, altrimenti id del branco/mandria
+## Modello visivo: trawler "standard" | "bathyscaphe" | "siphonophore" | "dredge_brig";
+## wild floater "standard" | "crowned" | "lantern".
+var variant: String = "standard"
 var alt_km: float = 52.0
 var radius_m: float = 10.0
 var beacon_color: Color = Color(0.65, 0.92, 0.45)
@@ -70,6 +79,8 @@ var _tentacle_knees: Array[Node3D] = []
 var _crown_body: StaticBody3D
 var _hull_body: StaticBody3D
 var _sacs: Array[Node3D] = []
+## Eliche animate (ruotano attorno al proprio asse locale Z).
+var _rotors: Array[Node3D] = []
 var _beacon_light: OmniLight3D
 var _weather: WeatherSystemScript = null
 var _wrap_shift_x: float = 0.0
@@ -84,6 +95,7 @@ func configure(spec: Dictionary, weather_system: WeatherSystemScript = null) -> 
 	display_name = str(spec.get("name", display_name))
 	organism_kind = EcosystemModelScript.KIND_TRAWLER if str(spec.get("kind", "")) == EcosystemModelScript.KIND_TRAWLER else EcosystemModelScript.KIND_WILD_FLOATER
 	group_id = str(spec.get("group_id", ""))
+	variant = EcosystemModelScript.variant_for(organism_kind, str(spec.get("variant", EcosystemModelScript.VARIANT_STANDARD)))
 	radius_m = clampf(float(spec.get("radius_m", radius_m)), EcosystemModelScript.MIN_RADIUS_M, EcosystemModelScript.MAX_RADIUS_M)
 	is_safe_respawn = bool(spec.get("is_safe_respawn", false))
 	crown_top_y = EcosystemModelScript.crown_top_y(organism_kind, radius_m)
@@ -127,6 +139,8 @@ func _process(delta: float) -> void:
 	var breath := sin(_time * BREATH_SPEED + float(_spec.get("bob_phase", 0.0)))
 	for s in _sacs:
 		s.scale = Vector3.ONE * (1.0 + 0.05 * breath)
+	for rotor in _rotors:
+		rotor.rotate_object_local(Vector3.FORWARD, delta * BATHY_PROP_SPEED)
 	var vel := get_drift_velocity()
 	var flat := Vector2(vel.x, vel.z)
 	var trail := wind_trail_angles(flat)
@@ -345,12 +359,66 @@ func _build_wild_floater() -> void:
 		_add_mesh(knee, _sphere(maxf(r * 0.014, 0.08)), tip_mat, Vector3(0.0, -lower_len, 0.0))
 		_tentacles.append(pivot)
 		_tentacle_knees.append(knee)
+	match variant:
+		"crowned":
+			_add_floater_crowned()
+		"lantern":
+			_add_floater_lantern(vein)
 
 
-## Colosso da pesca atmosferica opaco: cupola sommitale con CrownRing, scafo fusiforme lungo
+## Variante "crowned": coste radiali d'ottone in rilievo e seconda corona di sacche ocra.
+func _add_floater_crowned() -> void:
+	var r := radius_m
+	var h := crown_top_y
+	var gold := _mat(Color(0.92, 0.72, 0.28), 0.45, 0.25)
+	for i in range(8):
+		var a := TAU * (float(i) + 0.5) / 8.0
+		var crest := _box(Vector3(maxf(r * 0.035, 0.12), h * 0.9, maxf(r * 0.035, 0.12)))
+		var mi := _add_mesh(self, crest, gold, Vector3(cos(a) * r * 0.66, h * 0.45, sin(a) * r * 0.66))
+		mi.name = "GoldCrest_%d" % i
+		mi.rotation = Vector3(sin(a) * 0.55, 0.0, -cos(a) * 0.55)
+	var sac_mat := _opaque_organic(FLOATER_SAC, 0.7, 0.4)
+	for i in range(6):
+		var a := TAU * float(i) / 6.0 + PI / 6.0
+		var sac := _add_mesh(self, _sphere(r * 0.1), sac_mat, Vector3(cos(a) * r * 0.5, h * 0.78, sin(a) * r * 0.5))
+		sac.name = "CrestSac_%d" % i
+		_sacs.append(sac)
+
+
+## Variante "lantern": sfere bioluminescenti extra sul bordo e nucleo viscerale costolato.
+func _add_floater_lantern(vein: Material) -> void:
+	var r := radius_m
+	var h := crown_top_y
+	var lamp := _emissive(Color(1.0, 0.85, 0.45), 2.4)
+	for i in range(12):
+		var a := TAU * float(i) / 12.0
+		var bulb := _add_mesh(self, _sphere(maxf(r * 0.04, 0.15)), lamp, Vector3(cos(a) * r * 1.03, -h * 0.02, sin(a) * r * 1.03))
+		bulb.name = "RimLantern_%d" % i
+	for dy: float in [-0.25, 0.0, 0.25]:
+		var ratio := dy / 0.475
+		var rr := r * 0.38 * sqrt(maxf(1.0 - ratio * ratio, 0.05)) * 1.02
+		_dome_ring_at(Vector3(0.0, -h * 0.625 + dy * h, 0.0), rr, maxf(r * 0.014, 0.06), vein)
+
+
+## Trawler opaco: cupola sommitale con CrownRing, faro e reti da strascico comuni a tutti i
+## modelli; lo scafo dipende da `variant` (standard, bathyscaphe, siphonophore, dredge_brig).
+func _build_trawler() -> void:
+	match variant:
+		"bathyscaphe":
+			_build_trawler_bathyscaphe()
+		"siphonophore":
+			_build_trawler_siphonophore()
+		"dredge_brig":
+			_build_trawler_dredge_brig()
+		_:
+			_build_trawler_standard()
+	_build_trawler_crown()
+
+
+## Colosso da pesca atmosferica opaco (modello storico verde-ardesia): scafo fusiforme lungo
 ## X (deriva sottovento), 4 lobi laterali imbragati in ottone, gondola abitata con oblo'
 ## caldi, cisterne di rame, pinne di coda e reti da strascico con gabbie.
-func _build_trawler() -> void:
+func _build_trawler_standard() -> void:
 	var r := radius_m
 	var h := crown_top_y
 	var brass := _mat(BRASS_COLOR, 0.35, 0.85)
@@ -461,31 +529,149 @@ func _build_trawler() -> void:
 	for side in [-1.0, 1.0]:
 		_add_mesh(self, _box(Vector3(r * 0.4, maxf(r * 0.04, 0.15), r * 0.35)), fin_mat, Vector3(tail_x, hull_y, side * r * 0.3))
 	_add_mesh(self, _box(Vector3(r * 0.47, maxf(r * 0.02, 0.1), maxf(r * 0.05, 0.18))), brass, Vector3(tail_x, hull_y + r * 0.45, 0.0))
-	# Reti da strascico con pesi e gabbie d'ottone.
-	var net_mat := _mat(Color(0.3, 0.32, 0.28), 0.8)
+	_add_trawl_nets(brass, 6, 0.6, 0.7, 1.5, 0.5)
+
+
+## Draga-batiscafo corazzata blu-petrolio: scafo ellissoidale con fasce d'ottone, batisfera
+## inferiore con oblo' illuminati, doppie eliche di poppa e gabbie pesanti.
+func _build_trawler_bathyscaphe() -> void:
+	var r := radius_m
+	var h := crown_top_y
+	var brass := _mat(BRASS_COLOR, 0.35, 0.85)
+	var iron := _mat(IRON_COLOR, 0.55, 0.7)
+	_add_dome(TRAWLER_BATHY_SKIN, "Dome")
+	var armor := _opaque_organic(TRAWLER_BATHY_SKIN, 0.55, 0.25)
+	var hull_y := -h * 0.15
+	var hull := _add_mesh(self, _sphere(1.0), armor, Vector3(0.0, hull_y, 0.0))
+	hull.name = "ArmoredHull"
+	hull.scale = Vector3(r * 1.35, r * 0.5, r * 0.62)
+	for x in [-0.9, -0.45, 0.0, 0.45, 0.9]:
+		var k := sqrt(maxf(1.0 - (x / 1.35) * (x / 1.35), 0.04))
+		_add_hull_band(Vector3(x * r, hull_y, 0.0), r * 0.5 * k, r * 0.62 * k, brass)
+	# Chiglia di ferro e piastre rivettate sul dorso.
+	_add_mesh(self, _box(Vector3(r * 1.9, maxf(r * 0.05, 0.2), maxf(r * 0.12, 0.4))), iron, Vector3(0.0, hull_y - r * 0.5, 0.0))
+	for x in [-0.6, 0.0, 0.6]:
+		_add_mesh(self, _box(Vector3(r * 0.4, maxf(r * 0.03, 0.12), r * 0.5)), iron, Vector3(x * r, hull_y + r * 0.49, 0.0))
+	# Batisfera inferiore con oblo' caldi (opachi, emissivi) e puntone d'ottone.
+	var sb := r * 0.3
+	var bathy := Node3D.new()
+	bathy.name = "Bathysphere"
+	bathy.position = bathysphere_center(r, h)
+	add_child(bathy)
+	_add_mesh(bathy, _sphere(sb), armor, Vector3.ZERO)
+	var ring := TorusMesh.new()
+	ring.inner_radius = sb * 0.98
+	ring.outer_radius = sb * 1.08
+	ring.rings = 24
+	_add_mesh(bathy, ring, brass, Vector3.ZERO)
+	var glow := _emissive(PORTHOLE_COLOR, PORTHOLE_ENERGY)
 	for i in range(6):
 		var a := TAU * float(i) / 6.0
-		var length := r * 1.5
-		var pivot := Node3D.new()
-		pivot.name = "TrawlNet_%d" % i
-		pivot.position = Vector3(cos(a) * r * 0.6, -h * 0.7, sin(a) * r * 0.6)
-		add_child(pivot)
-		var line := CylinderMesh.new()
-		line.top_radius = maxf(r * 0.012, 0.05)
-		line.bottom_radius = line.top_radius
-		line.height = length
-		line.radial_segments = 6
-		_add_mesh(pivot, line, net_mat, Vector3(0.0, -length * 0.5, 0.0))
-		# Tela della rete: pannello sottile che si allarga verso il basso.
-		var mesh_net := _box(Vector3(maxf(r * 0.16, 0.8), length * 0.45, 0.04))
-		_add_mesh(pivot, mesh_net, net_mat, Vector3(0.0, -length * 0.7, 0.0))
-		if i % 2 == 0:
-			var cage := _add_mesh(pivot, _box(Vector3.ONE * maxf(r * 0.08, 0.5)), brass, Vector3(0.0, -length, 0.0))
-			cage.name = "Cage"
-		else:
-			_add_mesh(pivot, _sphere(maxf(r * 0.05, 0.35)), brass, Vector3(0.0, -length, 0.0))
-		_tentacles.append(pivot)
-	# Anello d'attracco d'ottone e faro caldo sulla sommita'.
+		var port := CylinderMesh.new()
+		port.top_radius = maxf(sb * 0.2, 0.25)
+		port.bottom_radius = port.top_radius
+		port.height = 0.1
+		port.radial_segments = 12
+		var pm := _add_mesh(bathy, port, glow, Vector3(cos(a) * sb * 0.99, sb * 0.1, sin(a) * sb * 0.99))
+		pm.name = "Porthole_%d" % i
+		pm.rotation = Vector3(PI * 0.5 - 0.0, -a + PI * 0.5, 0.0)
+	var dive_light := OmniLight3D.new()
+	dive_light.light_color = PORTHOLE_COLOR
+	dive_light.light_energy = 1.4
+	dive_light.omni_range = maxf(r * 0.9, 8.0)
+	bathy.add_child(dive_light)
+	var strut_top := hull_y - r * 0.5
+	var strut_bottom := bathy.position.y + sb
+	var strut := CylinderMesh.new()
+	strut.top_radius = maxf(r * 0.05, 0.2)
+	strut.bottom_radius = strut.top_radius
+	strut.height = maxf(strut_top - strut_bottom, 0.3)
+	strut.radial_segments = 8
+	_add_mesh(self, strut, brass, Vector3(0.0, (strut_top + strut_bottom) * 0.5, 0.0))
+	# Doppie eliche laterali di poppa su gondole di rame.
+	for side in [-1.0, 1.0]:
+		var nacelle := _add_mesh(self, _cylinder_mesh(maxf(r * 0.08, 0.3), r * 0.4), _mat(COPPER_COLOR, 0.4, 0.8),
+			Vector3(-r * 1.3, hull_y, side * r * 0.72))
+		nacelle.rotation = Vector3(0.0, 0.0, PI * 0.5)
+		_add_rotor(Vector3(-r * 1.55, hull_y, side * r * 0.72), maxf(r * 0.28, 1.2), 4, brass)
+	_add_trawl_nets(brass, 4, 0.7, 0.5, 1.2, 2.0)
+
+
+## Convoglio bio-ingegnerizzato di sifonofori: 4 camere assiali ocra-bronzo cinte da collari
+## d'ottone, pinne membranose laterali opache e lunghe reti-tentacolo.
+func _build_trawler_siphonophore() -> void:
+	var r := radius_m
+	var h := crown_top_y
+	var brass := _mat(BRASS_COLOR, 0.35, 0.85)
+	_add_dome(TRAWLER_SIPHON_SKIN, "Dome")
+	var chamber_mat := _opaque_organic(TRAWLER_SIPHON_SAC, 0.75, 0.4)
+	var chambers := siphonophore_chambers(r, h)
+	for i in range(chambers.size()):
+		var c: Vector4 = chambers[i]
+		var cm := _add_mesh(self, _sphere(c.w), chamber_mat, Vector3(c.x, c.y, c.z))
+		cm.name = "Chamber_%d" % i
+		_sacs.append(cm)
+		_add_mesh(self, _sphere(maxf(c.w * 0.12, 0.2)), _emissive(FLOATER_VEIN, 1.6), Vector3(c.x, c.y + c.w * 0.92, c.z))
+		if i < chambers.size() - 1:
+			var nx := (chambers[i + 1] as Vector4).x
+			var collar_x := (c.x + nx) * 0.5
+			_add_hull_band(Vector3(collar_x, c.y, 0.0), c.w * 0.62, c.w * 0.62, brass)
+	# Stelo assiale che lega le camere alla cupola.
+	var stalk := _add_mesh(self, _cylinder_mesh(maxf(r * 0.07, 0.25), r * 2.4), _opaque_organic(TRAWLER_SIPHON_SKIN, 0.8, 0.3), Vector3(0.0, -h * 0.4, 0.0))
+	stalk.rotation = Vector3(0.0, 0.0, PI * 0.5)
+	# Pinne membranose laterali opache: due grandi a centro convoglio, due piccole alle estremita'.
+	var fin_mat := _opaque_organic(TRAWLER_SIPHON_SAC.darkened(0.15), 0.85, 0.3)
+	var fin_specs := [[0.0, 0.95, 1.0], [-0.95, 0.7, 0.55], [0.95, 0.7, 0.55]]
+	for spec: Array in fin_specs:
+		for side in [-1.0, 1.0]:
+			var fin := _add_mesh(self, _sphere(1.0), fin_mat, Vector3(float(spec[0]) * r * 0.8, -h * 0.4, side * r * float(spec[1])))
+			fin.name = "SideFin_%d_%d" % [int(roundf(float(spec[0]) * 10.0)), 1 if side > 0.0 else 0]
+			fin.scale = Vector3(r * 0.5 * float(spec[2]), maxf(r * 0.035, 0.12), r * 0.3 * float(spec[2]))
+			fin.rotation = Vector3(side * 0.35, 0.0, 0.0)
+	_add_trawl_nets(brass, 8, 0.55, 0.5, 1.7, 0.4)
+
+
+## Brigantino draga: scafo allungato verde abissale, vela-deflettore dorsale d'ottone e due
+## grandi sacche-bilanciere (outrigger) distanziate su tralicci di ferro.
+func _build_trawler_dredge_brig() -> void:
+	var r := radius_m
+	var h := crown_top_y
+	var brass := _mat(BRASS_COLOR, 0.35, 0.85)
+	var iron := _mat(IRON_COLOR, 0.55, 0.7)
+	_add_dome(TRAWLER_BRIG_SKIN, "Dome")
+	var skin := _opaque_organic(TRAWLER_BRIG_SKIN, 0.8, 0.3)
+	var hull_y := brig_hull_y(h)
+	var hull := _add_mesh(self, _sphere(1.0), skin, Vector3(0.0, hull_y, 0.0))
+	hull.name = "BrigHull"
+	hull.scale = Vector3(r * 1.3, r * 0.36, r * 0.46)
+	for x in [-0.8, -0.4, 0.0, 0.4, 0.8]:
+		var k := sqrt(maxf(1.0 - (x / 1.3) * (x / 1.3), 0.04))
+		_add_hull_band(Vector3(x * r, hull_y, 0.0), r * 0.36 * k, r * 0.46 * k, brass)
+	# Vela-deflettore dorsale d'ottone, a poppa fuori dalla corona d'atterraggio.
+	var sail_x := -r * 1.05
+	var sail_h := r * 0.95
+	_add_mesh(self, _cylinder_mesh(maxf(r * 0.02, 0.1), sail_h), iron, Vector3(sail_x, hull_y + sail_h * 0.5, 0.0))
+	var sail := _add_mesh(self, _box(Vector3(r * 0.4, sail_h * 0.85, maxf(r * 0.012, 0.08))), brass, Vector3(sail_x - r * 0.2, hull_y + sail_h * 0.5, 0.0))
+	sail.name = "DeflectorSail"
+	_add_mesh(self, _box(Vector3(r * 0.46, maxf(r * 0.02, 0.1), maxf(r * 0.03, 0.12))), iron, Vector3(sail_x - r * 0.2, hull_y + sail_h * 0.95, 0.0))
+	# Bilancieri outrigger su tralicci.
+	var sac_mat := _opaque_organic(TRAWLER_BRIG_SKIN.lightened(0.12), 0.8, 0.35)
+	for side in [-1.0, 1.0]:
+		var sc := brig_outrigger_center(r, h, side)
+		var sac := _add_mesh(self, _sphere(r * 0.34), sac_mat, sc)
+		sac.name = "Outrigger_%d" % (1 if side > 0.0 else 0)
+		_sacs.append(sac)
+		_add_hull_band(sc, r * 0.35, r * 0.35, brass)
+		for tx in [-0.45, 0.45]:
+			_add_strut(Vector3(tx * r, hull_y, side * r * 0.3), sc + Vector3(tx * r * 0.2, 0.0, -side * r * 0.2), iron)
+	_add_trawl_nets(brass, 4, 0.55, 0.45, 1.5, 0.6)
+
+
+## Anello d'attracco d'ottone, faro caldo e piastra sulla sommita' (comuni a ogni modello).
+func _build_trawler_crown() -> void:
+	var r := radius_m
+	var h := crown_top_y
+	var brass := _mat(BRASS_COLOR, 0.35, 0.85)
 	var ring_r := clampf(r * 0.25, 2.0, 5.0)
 	var plate := CylinderMesh.new()
 	var plate_h := 0.12 + h * 0.06
@@ -512,6 +698,37 @@ func _build_trawler() -> void:
 	_beacon_light.light_energy = 2.0
 	_beacon_light.position = Vector3(0.0, h + BEACON_HEIGHT, 0.0)
 	add_child(_beacon_light)
+
+
+## Reti da strascico con pesi e gabbie d'ottone appese sotto lo scafo (registrate in _tentacles).
+## `ring_k` = raggio dell'anello d'attacco in r, `y_k` = quota in -h, `length_k` = lunghezza in r,
+## `cage_k` = fattore del lato delle gabbie (0.5 -> r * 0.08; gabbie pesanti: valori piu' alti).
+func _add_trawl_nets(brass: Material, count: int, ring_k: float, y_k: float, length_k: float, cage_k: float) -> void:
+	var r := radius_m
+	var h := crown_top_y
+	var net_mat := _mat(Color(0.3, 0.32, 0.28), 0.8)
+	for i in range(count):
+		var a := TAU * float(i) / float(count)
+		var length := r * length_k
+		var pivot := Node3D.new()
+		pivot.name = "TrawlNet_%d" % i
+		pivot.position = Vector3(cos(a) * r * ring_k, -h * y_k, sin(a) * r * ring_k)
+		add_child(pivot)
+		var line := CylinderMesh.new()
+		line.top_radius = maxf(r * 0.012, 0.05)
+		line.bottom_radius = line.top_radius
+		line.height = length
+		line.radial_segments = 6
+		_add_mesh(pivot, line, net_mat, Vector3(0.0, -length * 0.5, 0.0))
+		# Tela della rete: pannello sottile che si allarga verso il basso.
+		var mesh_net := _box(Vector3(maxf(r * 0.16, 0.8), length * 0.45, 0.04))
+		_add_mesh(pivot, mesh_net, net_mat, Vector3(0.0, -length * 0.7, 0.0))
+		if i % 2 == 0:
+			var cage := _add_mesh(pivot, _box(Vector3.ONE * maxf(r * cage_k * 0.16, 0.5)), brass, Vector3(0.0, -length, 0.0))
+			cage.name = "Cage"
+		else:
+			_add_mesh(pivot, _sphere(maxf(r * 0.05, 0.35)), brass, Vector3(0.0, -length, 0.0))
+		_tentacles.append(pivot)
 
 
 ## Collider piatto sotto la corona + zona di attracco centrata sulla sommita'.
@@ -560,18 +777,42 @@ func _build_hull() -> void:
 	# Sacco viscerale / ventre inferiore.
 	_add_hull_shape(hull, _cyl_shape(r * 0.65, maxf(h * 0.85, 0.8)), Vector3(0.0, -h * 0.60, 0.0))
 	if organism_kind == EcosystemModelScript.KIND_TRAWLER:
-		for p in trawler_lobe_positions(r, h):
-			var sp := SphereShape3D.new()
-			sp.radius = r * 0.36
-			_add_hull_shape(hull, sp, p)
-		var box := BoxShape3D.new()
-		box.size = trawler_gondola_size(r)
-		_add_hull_shape(hull, box, Vector3(0.0, -h * 1.15, 0.0))
-		# Capsula longitudinale lungo X; raggio limitato sotto la corona per i trawler piccoli.
-		var cap := CapsuleShape3D.new()
-		cap.radius = minf(r * 0.48, top_limit + h * 0.15 - 0.01)
-		cap.height = r * 2.1
-		_add_hull_shape(hull, cap, Vector3(0.0, -h * 0.15, 0.0), Vector3(0.0, 0.0, PI * 0.5))
+		match variant:
+			"bathyscaphe":
+				var cap_b := CapsuleShape3D.new()
+				cap_b.radius = minf(r * 0.5, top_limit + h * 0.15 - 0.01)
+				cap_b.height = r * 2.6
+				_add_hull_shape(hull, cap_b, Vector3(0.0, -h * 0.15, 0.0), Vector3(0.0, 0.0, PI * 0.5))
+				var bs := SphereShape3D.new()
+				bs.radius = r * 0.3
+				_add_hull_shape(hull, bs, bathysphere_center(r, h))
+			"siphonophore":
+				for c in siphonophore_chambers(r, h):
+					var cs := SphereShape3D.new()
+					cs.radius = c.w
+					_add_hull_shape(hull, cs, Vector3(c.x, c.y, c.z))
+			"dredge_brig":
+				var cap_d := CapsuleShape3D.new()
+				cap_d.radius = minf(r * 0.38, top_limit - brig_hull_y(h) - 0.01)
+				cap_d.height = r * 2.6
+				_add_hull_shape(hull, cap_d, Vector3(0.0, brig_hull_y(h), 0.0), Vector3(0.0, 0.0, PI * 0.5))
+				for side in [-1.0, 1.0]:
+					var os := SphereShape3D.new()
+					os.radius = r * 0.34
+					_add_hull_shape(hull, os, brig_outrigger_center(r, h, side))
+			_:
+				for p in trawler_lobe_positions(r, h):
+					var sp := SphereShape3D.new()
+					sp.radius = r * 0.36
+					_add_hull_shape(hull, sp, p)
+				var box := BoxShape3D.new()
+				box.size = trawler_gondola_size(r)
+				_add_hull_shape(hull, box, Vector3(0.0, -h * 1.15, 0.0))
+				# Capsula longitudinale lungo X; raggio limitato sotto la corona per i trawler piccoli.
+				var cap := CapsuleShape3D.new()
+				cap.radius = minf(r * 0.48, top_limit + h * 0.15 - 0.01)
+				cap.height = r * 2.1
+				_add_hull_shape(hull, cap, Vector3(0.0, -h * 0.15, 0.0), Vector3(0.0, 0.0, PI * 0.5))
 
 
 ## Centri dei 4 lobi laterali del trawler (fianchi +-Z, davanti e dietro lungo X).
@@ -586,6 +827,43 @@ static func trawler_lobe_positions(r: float, h: float) -> Array[Vector3]:
 ## Dimensioni della gondola d'equipaggio del trawler.
 static func trawler_gondola_size(r: float) -> Vector3:
 	return Vector3(r * 0.9, maxf(r * 0.24, 1.8), maxf(r * 0.38, 2.8))
+
+
+## Centro della batisfera del batiscafo (sotto lo scafo, sopra le gabbie).
+static func bathysphere_center(r: float, h: float) -> Vector3:
+	return Vector3(0.0, -h * 1.1 - r * 0.3, 0.0)
+
+
+## Camere assiali del sifonoforo: (x, y, z, raggio) lungo l'asse X di deriva.
+static func siphonophore_chambers(r: float, h: float) -> Array[Vector4]:
+	var out: Array[Vector4] = []
+	var radii := [0.36, 0.42, 0.42, 0.34]
+	for i in range(4):
+		out.append(Vector4((float(i) - 1.5) * r * 0.72, -h * 0.4, 0.0, r * float(radii[i])))
+	return out
+
+
+## Quota dello scafo allungato del brigantino.
+static func brig_hull_y(h: float) -> float:
+	return -h * 0.3
+
+
+## Centro della sacca-bilanciere del brigantino sul lato `side` (+-1 lungo Z).
+static func brig_outrigger_center(r: float, h: float, side: float) -> Vector3:
+	return Vector3(0.0, brig_hull_y(h) + r * 0.1, side * r * 1.25)
+
+
+## Numero di forme di HullBody per modello di trawler (2 di base + specifiche).
+static func trawler_hull_shape_count(variant_name: String) -> int:
+	match variant_name:
+		"bathyscaphe":
+			return 4
+		"siphonophore":
+			return 6
+		"dredge_brig":
+			return 5
+		_:
+			return 2 + TRAWLER_LOBE_COUNT + 2
 
 
 func _add_hull_shape(hull: StaticBody3D, shape: Shape3D, pos: Vector3, rot: Vector3 = Vector3.ZERO) -> void:
@@ -620,6 +898,55 @@ func _add_mesh(parent: Node3D, mesh: Mesh, material: Material, pos: Vector3) -> 
 	mi.position = pos
 	parent.add_child(mi)
 	return mi
+
+
+func _cylinder_mesh(radius: float, height: float) -> CylinderMesh:
+	var c := CylinderMesh.new()
+	c.top_radius = radius
+	c.bottom_radius = radius
+	c.height = height
+	c.radial_segments = 12
+	return c
+
+
+## Fascia d'ottone attorno all'asse X, con semiassi `ry` (verticale) e `rz` (trasversale).
+func _add_hull_band(center: Vector3, ry: float, rz: float, material: Material) -> void:
+	var band := TorusMesh.new()
+	band.inner_radius = 0.97
+	band.outer_radius = 1.03
+	band.rings = 24
+	band.ring_segments = 8
+	var mi := _add_mesh(self, band, material, center)
+	mi.rotation = Vector3(0.0, 0.0, PI * 0.5)
+	mi.scale = Vector3(maxf(ry, 0.1), 1.0, maxf(rz, 0.1))
+
+
+## Puntone cilindrico opaco tra due punti.
+func _add_strut(from: Vector3, to: Vector3, material: Material) -> void:
+	var length := from.distance_to(to)
+	if length < 0.01:
+		return
+	var mi := _add_mesh(self, _cylinder_mesh(maxf(radius_m * 0.018, 0.08), length), material, (from + to) * 0.5)
+	var dir := (to - from).normalized()
+	var axis := Vector3.UP.cross(dir)
+	if axis.length_squared() > 0.000001:
+		mi.basis = Basis(axis.normalized(), Vector3.UP.angle_to(dir))
+
+
+## Elica a pale d'ottone con asse lungo X (si anima in _process).
+func _add_rotor(pos: Vector3, blade_len: float, blades: int, material: Material) -> void:
+	var rotor := Node3D.new()
+	rotor.name = "Rotor_%d" % _rotors.size()
+	rotor.position = pos
+	rotor.rotation = Vector3(0.0, PI * 0.5, 0.0)
+	add_child(rotor)
+	_add_mesh(rotor, _sphere(maxf(blade_len * 0.14, 0.2)), material, Vector3.ZERO)
+	for b in range(blades):
+		var ba := TAU * float(b) / float(blades)
+		var blade := _add_mesh(rotor, _box(Vector3(maxf(blade_len * 0.16, 0.15), blade_len, 0.08)), material,
+			Vector3(sin(ba) * blade_len * 0.5, cos(ba) * blade_len * 0.5, 0.0))
+		blade.rotation = Vector3(0.0, 0.25, -ba)
+	_rotors.append(rotor)
 
 
 func _sphere(radius: float) -> SphereMesh:

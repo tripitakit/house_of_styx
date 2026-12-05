@@ -76,6 +76,7 @@ func _initialize() -> void:
 	_run("pilot_animator_poses", _test_pilot_animator_poses)
 	_run("pilot_animator_edge_cases", _test_pilot_animator_edge_cases)
 	_run("ecosystem_composition", _test_ecosystem_composition)
+	_run("expanded_world_variants", _test_expanded_world_variants)
 	_run("ecosystem_drift_and_cohesion", _test_ecosystem_drift)
 	_run("ecosystem_profiles_and_fallback", _test_ecosystem_profiles)
 	_run("ecosystem_wind_drift", _test_ecosystem_wind_drift)
@@ -161,6 +162,9 @@ func _process(_delta: float) -> bool:
 		_run("wing_3d_articulation_in_scene", _test_wing_articulation_scene)
 		_run("wing_balloon_retract_in_scene", _test_wing_balloon_retract_scene)
 		_run("opaque_styx_organisms", _test_opaque_organisms_scene)
+		_run("new_habitat_styles", _test_new_habitat_styles)
+		_run("trawler_variant_models", _test_trawler_variant_models)
+		_run("floater_variant_models", _test_floater_variant_models)
 		_run("physics_bodies_synced", _test_physics_sync_scene)
 		_run("wing_collider_lateral_contact", _test_wing_collider_scene)
 		_run("collided_feedback_wiring", _test_collided_wiring_scene)
@@ -273,14 +277,14 @@ func _test_zones() -> void:
 
 func _test_json_habitats() -> void:
 	var m := _model()
-	_check(m.habitats.size() == 10, "10 habitat nel JSON (%d)" % m.habitats.size())
+	_check(m.habitats.size() == 18, "18 habitat nel JSON (%d)" % m.habitats.size())
 	var high := 0
 	var max_alt := 0.0
 	for h in m.habitats:
 		if float(h["alt_km"]) >= 58.0:
 			high += 1
 		max_alt = maxf(max_alt, float(h["alt_km"]))
-	_check(high >= 6, "almeno 6 habitat d'alta quota >= 58 km (%d)" % high)
+	_check(high == 14, "14 habitat d'alta quota >= 58 km (%d)" % high)
 	_approx(max_alt, 62.8, 0.001, "habitat piu' alto a 62.8 km")
 	var by_id := {}
 	for h in m.habitats:
@@ -765,6 +769,199 @@ func _test_ecosystem_composition() -> void:
 	_check(min_gap > 2.0, "organismi separati (gap minimo %.1f m)" % min_gap)
 
 
+## Spazio espanso: dati e varianti (trawler / floater) dell'ecosistema.
+func _test_expanded_world_variants() -> void:
+	var E := EcosystemModelScript
+	for v in ["standard", "bathyscaphe", "siphonophore", "dredge_brig"]:
+		_check(E.variant_for(E.KIND_TRAWLER, v) == v, "variante trawler %s valida" % v)
+	for v in ["standard", "crowned", "lantern"]:
+		_check(E.variant_for(E.KIND_WILD_FLOATER, v) == v, "variante floater %s valida" % v)
+	_check(E.variant_for(E.KIND_TRAWLER, "crowned") == "standard" and E.variant_for(E.KIND_WILD_FLOATER, "bathyscaphe") == "standard",
+		"variante di un altro tipo -> standard")
+	_check(E.variant_for(E.KIND_TRAWLER, "") == "standard" and E.variant_for(E.KIND_WILD_FLOATER, "boh") == "standard", "variante ignota -> standard")
+	var bare := E.new()
+	bare.load_from_dict({"ecosystem": {"solo_floaters": [{"id": "a", "alt_km": 55.0, "pos_xz": [0.0, 0.0], "radius_m": 10.0, "variant": "lantern"},
+		{"id": "b", "alt_km": 55.0, "pos_xz": [500.0, 0.0], "radius_m": 10.0}]}})
+	_check(str(bare.organisms[0]["variant"]) == "lantern" and str(bare.organisms[1]["variant"]) == "standard", "variante letta dal singolo (default standard)")
+	var eco := _ecosystem()
+	var counts := {}
+	for o in eco.organisms:
+		var key := "%s:%s" % [o["kind"], o["variant"]]
+		counts[key] = int(counts.get(key, 0)) + 1
+	_check(int(counts.get("trawler:standard", 0)) == 16, "16 trawlers standard (%s)" % counts)
+	_check(int(counts.get("trawler:bathyscaphe", 0)) == 6 and int(counts.get("trawler:dredge_brig", 0)) == 6 and int(counts.get("trawler:siphonophore", 0)) == 3,
+		"6 batiscafi, 6 brigantini, 3 sifonofori (%s)" % counts)
+	_check(int(counts.get("wild_floater:crowned", 0)) > 0 and int(counts.get("wild_floater:lantern", 0)) > 0, "floater crowned e lantern presenti")
+	# Gruppi nuovi: coureurs distinti, quote 45.6-47.0 km, mandrie distanziate > 700 m.
+	var centers: Array = []
+	for id in ["herd_tremblay_abysse", "herd_marechal_fosse", "herd_bouchard_derive", "herd_desrosiers_soufre", "herd_vaillancourt_styx"]:
+		var found := false
+		for o in eco.organisms:
+			if str(o["group_id"]) == id and int(o["member_index"]) == 0:
+				found = true
+				var c: Vector3 = o["base_center"]
+				_check(float(o["alt_km"]) >= 45.6 and float(o["alt_km"]) <= 47.0, "%s tra 45.6 e 47.0 km" % id)
+				centers.append(Vector2(c.x, c.z))
+		_check(found, "mandria %s presente" % id)
+	for i in range(centers.size()):
+		for j in range(i + 1, centers.size()):
+			_check((centers[i] as Vector2).distance_to(centers[j]) > 700.0, "mandrie nuove distanziate > 700 m")
+	# Celle nuove: nessuna sul pad di un habitat (anche con la copia di riserva).
+	var m := _model()
+	var w := _weather()
+	for c: Dictionary in w.cells:
+		for h in m.habitats:
+			var cxz: Vector2 = c["pos_xz"] as Vector2
+			var inside_alt := absf(float(h["alt_km"]) - float(c["alt_km"])) < float(c["height_km"]) * 0.5
+			_check(not (inside_alt and cxz.distance_to(h["pos_xz"] as Vector2) < float(c["radius_m"]) + 20.0), "%s non copre %s" % [c["id"], h["id"]])
+	# Habitat nuovi: >= 500 m tra loro e da tutti gli altri.
+	var new_ids := ["fleche_val_dor", "catamaran_lac_st_jean", "observatoire_charlevoix", "aiguille_saguenay", "catamaran_rimouski",
+		"observatoire_tadoussac", "tour_magog", "catamaran_ungava"]
+	for a in m.habitats:
+		if not (str(a["id"]) in new_ids):
+			continue
+		for b in m.habitats:
+			if str(a["id"]) != str(b["id"]):
+				_check((a["pos_xz"] as Vector2).distance_to(b["pos_xz"] as Vector2) >= 500.0, "%s a >= 500 m da %s" % [a["id"], b["id"]])
+	var styles := {}
+	for h in m.habitats:
+		styles[str(h["style"])] = int(styles.get(str(h["style"]), 0)) + 1
+	_check(int(styles.get("colony_spire", 0)) == 3 and int(styles.get("colony_catamaran", 0)) == 3 and int(styles.get("colony_observatory", 0)) == 2,
+		"3 guglie, 3 catamarani, 2 osservatori (%s)" % styles)
+
+
+## I tre nuovi stili di habitat: collider, approccio al pad libero, elementi rotanti.
+func _test_new_habitat_styles() -> void:
+	var expect := {"colony_spire": [4, 3], "colony_catamaran": [4, 2], "colony_observatory": [3, 2]}
+	for st_name: String in expect:
+		var st := HabitatStation.new()
+		st.configure({"id": "t_" + st_name, "name": st_name, "style": st_name, "alt_km": 60.0}, 800.0)
+		root.add_child(st)
+		var hull := st.get_node_or_null("HullBody") as StaticBody3D
+		_check(hull != null, "%s: HullBody" % st_name)
+		if hull != null:
+			_check(hull.get_child_count() == int(expect[st_name][0]), "%s: %d forme di collisione (%d)" % [st_name, int(expect[st_name][0]), hull.get_child_count()])
+			_check(_pad_clearance_hits(st, hull) == 0, "%s: approccio al pad libero" % st_name)
+			_check(_all_unscaled(st), "%s: forme fisiche non scalate" % st_name)
+			# Nessuna forma tocca il cilindro d'approccio (r 10.5, y -0.5..11).
+			for box in _local_shape_aabbs(st, hull):
+				var clear_r := HabitatStation.PAD_CLEAR_RADIUS
+				var above := box.position.y >= HabitatStation.PAD_CLEAR_Y_MAX
+				var x_clear := box.end.x < -clear_r or box.position.x > clear_r
+				var z_clear := box.end.z < -clear_r or box.position.z > clear_r
+				_check(above or x_clear or z_clear, "%s: collider fuori dall'approccio (%s)" % [st_name, box])
+		_check(st.get_node_or_null("PadBody") != null and st.get_node_or_null("DockArea") != null, "%s: PadBody e DockArea" % st_name)
+		_check((st.get("_spinners") as Array).size() >= int(expect[st_name][1]), "%s: elementi rotanti (%d)" % [st_name, (st.get("_spinners") as Array).size()])
+		var beacon_ok := {"colony_spire": Color(0.55, 0.95, 0.85), "colony_catamaran": Color(1.0, 0.82, 0.45), "colony_observatory": Color(0.75, 0.72, 1.0)}
+		_check((st.get("beacon_color") as Color).is_equal_approx(beacon_ok[st_name]), "%s: colore del faro" % st_name)
+		var brass := 0
+		for pair in _mesh_materials(st):
+			if (pair[1] as BaseMaterial3D).metallic >= 0.8:
+				brass += 1
+		_check(brass >= 10, "%s: parti metalliche steampunk (%d)" % [st_name, brass])
+		_check(st.find_children("*", "MeshInstance3D", true, false).size() >= 60, "%s: geometria ricca" % st_name)
+		st.free()
+	# Catamarano: due scafi gemelli a z = +-17 m.
+	var cat := HabitatStation.new()
+	cat.configure({"id": "t_cat", "name": "cat", "style": "colony_catamaran", "alt_km": 60.0}, 800.0)
+	root.add_child(cat)
+	var zs: Array = []
+	for cs in cat.get_node("HullBody").get_children():
+		if (cs as CollisionShape3D).shape is CapsuleShape3D:
+			zs.append(snappedf((cs as CollisionShape3D).position.z, 0.01))
+	zs.sort()
+	_check(zs == [-17.0, 17.0], "catamarano: due scafi gemelli a z = +-17 (%s)" % [zs])
+	cat.free()
+
+
+## Quattro modelli di trawler: collider sotto la corona a ogni raggio, opachi, con CrownRing e reti.
+func _test_trawler_variant_models() -> void:
+	var E := EcosystemModelScript
+	var F := FloatingOrganismScript
+	_check(F.TRAWLER_BATHY_SKIN.is_equal_approx(Color(0.16, 0.27, 0.34)), "pelle del batiscafo blu-petrolio")
+	_check(F.TRAWLER_SIPHON_SKIN.is_equal_approx(Color(0.32, 0.36, 0.20)) and F.TRAWLER_SIPHON_SAC.is_equal_approx(Color(0.58, 0.44, 0.22)), "colori del sifonoforo")
+	_check(F.TRAWLER_BRIG_SKIN.is_equal_approx(Color(0.20, 0.32, 0.26)), "pelle del brigantino")
+	for v in ["standard", "bathyscaphe", "siphonophore", "dredge_brig"]:
+		for r: float in [4.0, 11.0, 14.5, 30.0]:
+			var o := FloatingOrganism.new()
+			o.configure({"id": "t_%s_%d" % [v, int(r)], "kind": "trawler", "radius_m": r, "variant": v, "alt_km": 46.0}, null)
+			root.add_child(o)
+			var label := "%s r=%.1f" % [v, r]
+			_check(str(o.get("variant")) == v, "%s: variante applicata" % label)
+			var hull := o.get_node_or_null("HullBody") as StaticBody3D
+			_check(hull != null and hull.get_child_count() == F.trawler_hull_shape_count(v), "%s: %d forme di scafo" % [label, F.trawler_hull_shape_count(v)])
+			if hull != null:
+				var top_max := -INF
+				for box in _local_shape_aabbs(o, hull):
+					top_max = maxf(top_max, box.end.y)
+				_check(top_max <= float(o.get("crown_top_y")) - F.CROWN_BODY_THICKNESS + 0.001, "%s: scafo sotto la corona (%.2f)" % [label, top_max])
+				_check(_all_unscaled(o), "%s: forme fisiche non scalate" % label)
+			var dome := o.get_node_or_null("Dome") as MeshInstance3D
+			_check(dome != null and absf(dome.get_aabb().end.y - float(o.get("crown_top_y"))) < 0.01, "%s: cupola centrata alla corona" % label)
+			_check(o.get_node_or_null("CrownRing") != null and o.get_node_or_null("CrownBody") != null and o.get_node_or_null("DockArea") != null, "%s: corona e DockArea" % label)
+			_check((o.get("_tentacles") as Array).size() >= 4, "%s: reti in _tentacles" % label)
+			var alpha := 0
+			for pair in _mesh_materials(o):
+				if (pair[1] as BaseMaterial3D).transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
+					alpha += 1
+			_check(alpha == 0, "%s: tutte le mesh opache (%d)" % [label, alpha])
+			o.free()
+	# Variante ignota -> modello standard.
+	var odd := FloatingOrganism.new()
+	odd.configure({"id": "t_odd", "kind": "trawler", "radius_m": 12.0, "variant": "galeone"}, null)
+	root.add_child(odd)
+	_check(str(odd.get("variant")) == "standard" and odd.get_node_or_null("Gondola") != null, "variante ignota -> standard")
+	odd.free()
+	# Geometria di riferimento dei modelli.
+	var ch := F.siphonophore_chambers(14.0, 14.0 * 0.58)
+	_check(ch.size() == 4 and ch[0].x < ch[1].x and ch[2].x < ch[3].x, "4 camere ordinate lungo X")
+	_check(F.bathysphere_center(14.0, 8.12).y < -8.12, "batisfera sotto la gondola/ventre")
+	_check(F.brig_outrigger_center(14.0, 8.12, 1.0).z > 0.0 and F.brig_outrigger_center(14.0, 8.12, -1.0).z < 0.0, "outrigger su lati opposti")
+	# Eliche del batiscafo animate.
+	var bathy := FloatingOrganism.new()
+	bathy.configure({"id": "t_bathy", "kind": "trawler", "radius_m": 13.0, "variant": "bathyscaphe"}, null)
+	root.add_child(bathy)
+	var rotors: Array = bathy.get("_rotors")
+	var before := (rotors[0] as Node3D).basis
+	bathy.call("_process", 0.1)
+	_check(rotors.size() == 2 and not (rotors[0] as Node3D).basis.is_equal_approx(before), "eliche del batiscafo ruotano")
+	bathy.free()
+
+
+## Varianti dei wild floater: dettagli opachi aggiuntivi, nodi attesi dai test preservati.
+func _test_floater_variant_models() -> void:
+	for v in ["standard", "crowned", "lantern", "boh"]:
+		var o := FloatingOrganism.new()
+		o.configure({"id": "f_" + v, "kind": "wild_floater", "radius_m": 14.0, "variant": v, "alt_km": 55.0}, null)
+		root.add_child(o)
+		var want: String = v if v in ["crowned", "lantern"] else "standard"
+		_check(str(o.get("variant")) == want, "floater %s: variante %s" % [v, want])
+		for n in ["Dome", "BellSkirt", "CoreSac", "CrownMembrane", "CrownBody", "HullBody", "DockArea"]:
+			_check(o.get_node_or_null(n) != null, "floater %s: nodo %s" % [v, n])
+		var crests := 0
+		var csacs := 0
+		var rims := 0
+		var lobes := 0
+		for c in o.get_children():
+			var nm := str(c.name)
+			crests += 1 if nm.begins_with("GoldCrest_") else 0
+			csacs += 1 if nm.begins_with("CrestSac_") else 0
+			rims += 1 if nm.begins_with("RimLantern_") else 0
+			lobes += 1 if nm.begins_with("MarginLobe_") else 0
+		_check(lobes >= 6 and lobes <= 8, "floater %s: corona di 6..8 lobi (%d)" % [v, lobes])
+		_check(crests == (8 if want == "crowned" else 0) and csacs == (6 if want == "crowned" else 0), "floater %s: coste d'ottone (%d, %d)" % [v, crests, csacs])
+		_check(rims == (12 if want == "lantern" else 0), "floater %s: lanterne sul bordo (%d)" % [v, rims])
+		var alpha := 0
+		for pair in _mesh_materials(o):
+			if (pair[1] as BaseMaterial3D).transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
+				alpha += 1
+		_check(alpha == 0, "floater %s: tutte le mesh opache" % v)
+		var sacs: Array = o.get("_sacs")
+		for sac: Node3D in sacs:
+			_check(sac is MeshInstance3D, "floater %s: sacca e' una mesh" % v)
+		o.free()
+
+
 func _test_ecosystem_drift() -> void:
 	var eco := _ecosystem()
 	var dt := 0.05
@@ -815,7 +1012,7 @@ func _test_ecosystem_wind_drift() -> void:
 	var E := EcosystemModelScript
 	_check(E.WIND_DRIFT_SCALE == FlightPhysicsScript.WIND_DRIFT_SCALE, "stessa scala del vento di FlightPhysics")
 	_check(E.WIND_COUPLING_FLOATER == 0.9 and E.WIND_COUPLING_TRAWLER == 0.65, "accoppiamenti 0.90 / 0.65")
-	_check(E.CORRIDOR_X_MAX - E.CORRIDOR_X_MIN == E.CORRIDOR_SPAN_M and E.CORRIDOR_SPAN_M == 3400.0 and E.CORRIDOR_X_MIN == -1700.0, "corridoio -1700..1700 m")
+	_check(E.CORRIDOR_X_MAX - E.CORRIDOR_X_MIN == E.CORRIDOR_SPAN_M and E.CORRIDOR_SPAN_M == 6400.0 and E.CORRIDOR_X_MIN == -3200.0 and E.CORRIDOR_X_MAX == 3200.0, "corridoio -3200..3200 m")
 	# Campionamento del vento dagli strati.
 	var layers := [{"alt_km": 55.0, "wind_speed_ms": 75.0}, {"alt_km": 50.0, "wind_speed_ms": 65.0}, {"alt_km": 60.0, "wind_speed_ms": 90.0}]
 	_approx(E.sample_wind_speed_ms(layers, 52.5), 70.0, 0.0001, "vento interpolato a 52.5 km")
@@ -829,9 +1026,9 @@ func _test_ecosystem_wind_drift() -> void:
 	_check(E.wind_drift_vx(E.KIND_WILD_FLOATER, NAN) > 0.0 and E.wind_drift_vx(E.KIND_TRAWLER, -10.0) == 0.0, "vento non finito o negativo gestito")
 	# Ricircolo.
 	_approx(E.corridor_wrap_shift(0.0), 0.0, 0.0, "nessuno shift dentro il corridoio")
-	_approx(E.corridor_wrap_shift(1699.0), 0.0, 0.0, "ancora dentro a 1699 m")
-	_approx(E.corridor_wrap_shift(1701.0), 3400.0, 0.0, "oltre il bordo sottovento: rientra")
-	_approx(E.corridor_wrap_shift(-1750.0), -3400.0, 0.0, "oltre il bordo sopravento")
+	_approx(E.corridor_wrap_shift(3199.0), 0.0, 0.0, "ancora dentro a 3199 m")
+	_approx(E.corridor_wrap_shift(3201.0), 6400.0, 0.0, "oltre il bordo sottovento: rientra")
+	_approx(E.corridor_wrap_shift(-3250.0), -6400.0, 0.0, "oltre il bordo sopravento")
 	_approx(E.corridor_wrap_shift(NAN), 0.0, 0.0, "x NaN gestito")
 	# Dati reali: vento per quota e tipo.
 	var eco := _ecosystem()
@@ -851,7 +1048,7 @@ func _test_ecosystem_wind_drift() -> void:
 	for o in eco.organisms:
 		var vx := float(o["wind_vx"])
 		if str(o["kind"]) == E.KIND_TRAWLER:
-			_check(vx >= 4.5 and vx <= 5.6, "%s: trawler 4.7-5.5 m/s (%.2f)" % [o["id"], vx])
+			_check(vx >= 4.3 and vx <= 5.6, "%s: trawler 4.3-5.5 m/s (%.2f)" % [o["id"], vx])
 		else:
 			# Fino a ~9.8 m/s per i floater d'alta quota (vento ~90 m/s a 60 km).
 			_check(vx >= 6.7 and vx <= 10.0, "%s: floater 6.8-9.8 m/s (%.2f)" % [o["id"], vx])
@@ -1119,7 +1316,7 @@ func _test_pause_menu_unit() -> void:
 
 func _test_scene_smoke() -> void:
 	var habitats := _scene.get_node_or_null("Habitats")
-	_check(habitats != null and habitats.get_child_count() == 10, "10 habitat istanziati in scena")
+	_check(habitats != null and habitats.get_child_count() == 18, "18 habitat istanziati in scena")
 	if habitats != null:
 		var styles: Array = []
 		for child in habitats.get_children():
@@ -1490,7 +1687,7 @@ func _buffer_valid(b: PackedFloat32Array) -> bool:
 
 func _test_radar_projection() -> void:
 	var r := RadarMinimapScript.RADAR_RADIUS_PX
-	var ahead := RadarMinimapScript.project_to_radar(Vector2.ZERO, 0.0, Vector2(0.0, -400.0))
+	var ahead := RadarMinimapScript.project_to_radar(Vector2.ZERO, 0.0, Vector2(0.0, -RadarMinimapScript.RADAR_RANGE_M * 0.5))
 	_check((ahead["offset"] as Vector2).is_equal_approx(Vector2(0.0, -r * 0.5)), "davanti -> in alto (%s)" % ahead["offset"])
 	_check(not bool(ahead["clamped"]), "entro portata non clampato")
 	var right := RadarMinimapScript.project_to_radar(Vector2.ZERO, 0.0, Vector2(300.0, 0.0))
@@ -1526,7 +1723,7 @@ func _test_scene_weather_audio_radar() -> void:
 		_check(radar.anchor_left == 1.0 and radar.anchor_top == 1.0, "radar ancorato in basso a destra")
 		for vp in [Vector2(1280.0, 720.0), Vector2(1600.0, 900.0), Vector2(1920.0, 1080.0)]:
 			_check(_rect_inside(_anchored_rect(radar, vp), Rect2(Vector2.ZERO, vp)), "radar visibile a %s" % vp)
-		_check((radar.get("last_blips") as Array).size() == 10, "10 habitat sul radar")
+		_check((radar.get("last_blips") as Array).size() == 18, "18 habitat sul radar")
 		hud.call("_update_markers")
 		for child in hud.get_node("HudRoot").get_children():
 			if child is Label and (child as Label).visible and str((child as Label).text).contains(" km "):
@@ -2690,13 +2887,14 @@ func _test_expanded_world_data() -> void:
 	var m := _model()
 	var w := WeatherSystemScript.new()
 	_check(w.load_from_file("res://data/venus_atmosphere.json") == OK, "celle meteo caricate")
-	_check(w.cells.size() == 9 and WeatherSystemScript.DEFAULT_CELLS.size() == 9, "9 celle meteo e DEFAULT_CELLS allineato")
+	_check(w.cells.size() == 13 and WeatherSystemScript.DEFAULT_CELLS.size() == 13, "13 celle meteo e DEFAULT_CELLS allineato")
 	var json_ids: Array = []
 	for c in w.cells:
 		json_ids.append(str(c["id"]))
 	for c in WeatherSystemScript.DEFAULT_CELLS:
 		_check(str(c["id"]) in json_ids, "DEFAULT_CELLS %s nel JSON" % c["id"])
-	for id in ["colonne_thermique_est", "colonne_thermique_nord_ouest", "vortex_meridional", "abime_oriental"]:
+	for id in ["colonne_thermique_est", "colonne_thermique_nord_ouest", "vortex_meridional", "abime_oriental",
+			"colonne_thermique_extreme_est", "colonne_thermique_extreme_ouest", "maelstrom_sud_est", "abime_sud_ouest"]:
 		_check(id in json_ids, "nuova cella %s" % id)
 	# Nessuna cella copre il pad di un habitat.
 	for c in w.cells:
@@ -2708,8 +2906,9 @@ func _test_expanded_world_data() -> void:
 	var eco := _ecosystem()
 	var W := EcosystemModelScript.KIND_WILD_FLOATER
 	var T := EcosystemModelScript.KIND_TRAWLER
-	_check(eco.organisms.size() == 44, "44 organismi (%d)" % eco.organisms.size())
-	_check(eco.count_kind(W, true) >= 7, "almeno 7 floater solitari (%d)" % eco.count_kind(W, true))
+	_check(eco.organisms.size() == 75, "75 organismi (%d)" % eco.organisms.size())
+	_check(eco.count_kind(W, true) == 15, "15 floater solitari (%d)" % eco.count_kind(W, true))
+	_check(eco.count_kind(T) == 31, "31 trawlers (%d)" % eco.count_kind(T))
 	var flocks := 0
 	var herds := 0
 	for g in eco.groups:
@@ -2717,8 +2916,10 @@ func _test_expanded_world_data() -> void:
 			herds += 1
 		else:
 			flocks += 1
-	_check(flocks >= 5 and herds >= 5, "almeno 5 branchi e 5 mandrie (%d, %d)" % [flocks, herds])
+	_check(flocks == 7 and herds == 10, "7 branchi e 10 mandrie (%d, %d)" % [flocks, herds])
 	for o in eco.organisms:
+		var z := float((o["base_center"] as Vector3).z + (o["member_offset"] as Vector3).z)
+		_check(absf(z) <= 2600.0, "%s: Z entro il settore +-2500 m (%.0f)" % [o["id"], z])
 		var x := float((o["base_center"] as Vector3).x + (o["member_offset"] as Vector3).x)
 		_check(x >= EcosystemModelScript.CORRIDOR_X_MIN and x < EcosystemModelScript.CORRIDOR_X_MAX, "%s nel corridoio" % o["id"])
 	# Strati di vento di riserva: senza "layers" il vento segue comunque la quota.
@@ -3065,9 +3266,10 @@ func _test_opaque_organisms_scene() -> void:
 	if eco == null or habitats == null:
 		_check(false, "Ecosystem e Habitats presenti")
 		return
-	_check(eco.get_child_count() == 44, "44 organismi in scena (%d)" % eco.get_child_count())
+	_check(eco.get_child_count() == 75, "75 organismi in scena (%d)" % eco.get_child_count())
 	var n_float := 0
 	var n_trawl := 0
+	var seen_variants := {}
 	for org: Node3D in eco.get_children():
 		var alpha := 0
 		for pair in _mesh_materials(org):
@@ -3084,26 +3286,64 @@ func _test_opaque_organisms_scene() -> void:
 		bodies.append_array(sacs)
 		if str(org.get("organism_kind")) == EcosystemModelScript.KIND_TRAWLER:
 			n_trawl += 1
-			for i in range(3):
-				bodies.append(org.get_node_or_null("HullBulge_%d" % i))
-			_check(sacs.size() == FloatingOrganismScript.TRAWLER_LOBE_COUNT, "%s: 4 lobi laterali" % org.name)
-			var gondola := org.get_node_or_null("Gondola") as Node3D
-			_check(gondola != null and gondola.position.y < -float(org.get("crown_top_y")), "%s: gondola sotto il ventre" % org.name)
-			var ports := 0
-			if gondola != null:
-				for c in gondola.get_children():
-					if str(c.name).begins_with("Porthole_"):
-						var pm := (c as MeshInstance3D).material_override as BaseMaterial3D
-						if pm.emission_enabled and is_equal_approx(pm.emission_energy_multiplier, 2.2) and pm.emission.is_equal_approx(Color(1.0, 0.78, 0.36)):
-							ports += 1
-			_check(ports >= 6, "%s: oblo' caldi emissivi (%d)" % [org.name, ports])
+			var vname := str(org.get("variant"))
+			seen_variants[vname] = true
+			_check(org.get_node_or_null("CrownRing") != null, "%s: CrownRing (%s)" % [org.name, vname])
 			var nets := 0
+			var cages := 0
 			for c in org.get_children():
 				if str(c.name).begins_with("TrawlNet_"):
 					nets += 1
-			_check(nets == 6, "%s: 6 reti da strascico" % org.name)
-			_check(org.get_node_or_null("CrownRing") != null and org.get_node_or_null("TailFin") != null, "%s: CrownRing e pinna di coda" % org.name)
-			_check(org.get_node_or_null("CopperTank_0") != null and org.get_node_or_null("CopperTank_1") != null, "%s: 2 cisterne di rame" % org.name)
+					if c.get_node_or_null("Cage") != null:
+						cages += 1
+			match vname:
+				"bathyscaphe":
+					bodies.append(org.get_node_or_null("ArmoredHull"))
+					var bathy := org.get_node_or_null("Bathysphere") as Node3D
+					_check(bathy != null and bathy.position.y < -float(org.get("crown_top_y")), "%s: batisfera sotto lo scafo" % org.name)
+					var lit := 0
+					if bathy != null:
+						for c in bathy.get_children():
+							if str(c.name).begins_with("Porthole_") and ((c as MeshInstance3D).material_override as BaseMaterial3D).emission_enabled:
+								lit += 1
+					_check(lit == 6, "%s: 6 oblo' illuminati sulla batisfera (%d)" % [org.name, lit])
+					_check((org.get("_rotors") as Array).size() == 2, "%s: doppie eliche laterali" % org.name)
+					_check(nets == 4 and cages == 2, "%s: 4 reti con gabbie pesanti (%d, %d)" % [org.name, nets, cages])
+				"siphonophore":
+					for i in range(4):
+						bodies.append(org.get_node_or_null("Chamber_%d" % i))
+					_check(sacs.size() == 4, "%s: 4 camere assiali (%d)" % [org.name, sacs.size()])
+					var fins := 0
+					for c in org.get_children():
+						if str(c.name).begins_with("SideFin_"):
+							fins += 1
+							bodies.append(c)
+					_check(fins == 6, "%s: pinne membranose laterali (%d)" % [org.name, fins])
+					_check(nets == 8, "%s: 8 reti-tentacolo (%d)" % [org.name, nets])
+				"dredge_brig":
+					bodies.append(org.get_node_or_null("BrigHull"))
+					bodies.append(org.get_node_or_null("DeflectorSail"))
+					_check(sacs.size() == 2 and org.get_node_or_null("Outrigger_0") != null and org.get_node_or_null("Outrigger_1") != null, "%s: 2 sacche outrigger" % org.name)
+					var sail := org.get_node_or_null("DeflectorSail") as Node3D
+					_check(sail != null and sail.position.x < -float(org.get("radius_m")), "%s: vela dorsale a poppa, fuori dalla corona" % org.name)
+					_check(nets == 4, "%s: 4 reti (%d)" % [org.name, nets])
+				_:
+					for i in range(3):
+						bodies.append(org.get_node_or_null("HullBulge_%d" % i))
+					_check(sacs.size() == FloatingOrganismScript.TRAWLER_LOBE_COUNT, "%s: 4 lobi laterali" % org.name)
+					var gondola := org.get_node_or_null("Gondola") as Node3D
+					_check(gondola != null and gondola.position.y < -float(org.get("crown_top_y")), "%s: gondola sotto il ventre" % org.name)
+					var ports := 0
+					if gondola != null:
+						for c in gondola.get_children():
+							if str(c.name).begins_with("Porthole_"):
+								var pm := (c as MeshInstance3D).material_override as BaseMaterial3D
+								if pm.emission_enabled and is_equal_approx(pm.emission_energy_multiplier, 2.2) and pm.emission.is_equal_approx(Color(1.0, 0.78, 0.36)):
+									ports += 1
+					_check(ports >= 6, "%s: oblo' caldi emissivi (%d)" % [org.name, ports])
+					_check(nets == 6, "%s: 6 reti da strascico" % org.name)
+					_check(org.get_node_or_null("TailFin") != null, "%s: pinna di coda" % org.name)
+					_check(org.get_node_or_null("CopperTank_0") != null and org.get_node_or_null("CopperTank_1") != null, "%s: 2 cisterne di rame" % org.name)
 		else:
 			n_float += 1
 			bodies.append(org.get_node_or_null("BellSkirt"))
@@ -3123,7 +3363,9 @@ func _test_opaque_organisms_scene() -> void:
 			var mi := b as MeshInstance3D
 			_check(mi != null and (mi.material_override as BaseMaterial3D).transparency == BaseMaterial3D.TRANSPARENCY_DISABLED,
 				"%s: massa portante opaca (%s)" % [org.name, mi.name if mi != null else "?"])
-	_check(n_float >= 28 and n_trawl == 16, "28 floaters e 16 trawlers (%d, %d)" % [n_float, n_trawl])
+	_check(n_float == 44 and n_trawl == 31, "44 floaters e 31 trawlers (%d, %d)" % [n_float, n_trawl])
+	for v in ["standard", "bathyscaphe", "siphonophore", "dredge_brig"]:
+		_check(seen_variants.has(v), "trawler %s in scena" % v)
 	# Habitat: le sacche traslucide scrivono nel depth buffer (nessun TRANSPARENCY_ALPHA puro).
 	for st: Node3D in habitats.get_children():
 		if str(st.get("style")) != "bio_trawler":
@@ -3138,7 +3380,7 @@ func _test_opaque_organisms_scene() -> void:
 		if str(st.get("style")) == "bio_trawler":
 			_check(prepass > 0, "%s: sacche traslucide con depth pre-pass (%d)" % [st.name, prepass])
 	var cam := _scene.get_node_or_null("ChaseCamera") as Camera3D
-	_check(cam != null and cam.far >= 6000.0, "camera visibile fino a 6000 m")
+	_check(cam != null and cam.far >= 8500.0, "camera visibile fino a 8500 m")
 
 
 func _body_xform(body: CollisionObject3D) -> Transform3D:
@@ -3428,7 +3670,7 @@ func _test_hull_colliders_scene() -> void:
 		_check(st.get_node_or_null("PadBody") != null, "%s: PadBody mantenuto" % st.name)
 		var hits := _pad_clearance_hits(st, hull)
 		_check(hits == 0, "%s: approccio al pad libero (%d punti invasi)" % [st.name, hits])
-	_check(styles.size() == 4, "collider in tutti e 4 gli stili (%s)" % [styles.keys()])
+	_check(styles.size() == 7, "collider in tutti e 7 gli stili (%s)" % [styles.keys()])
 	var n_org := 0
 	for org: Node3D in eco.get_children():
 		var hull := org.get_node_or_null("HullBody") as StaticBody3D
@@ -3440,7 +3682,7 @@ func _test_hull_colliders_scene() -> void:
 		var aabbs := _local_shape_aabbs(org, hull)
 		var expected := 2
 		if str(org.get("organism_kind")) == EcosystemModelScript.KIND_TRAWLER:
-			expected += FloatingOrganismScript.TRAWLER_LOBE_COUNT + 2   # lobi + gondola + capsula
+			expected = FloatingOrganismScript.trawler_hull_shape_count(str(org.get("variant")))
 		_check(aabbs.size() == expected, "%s: %d forme (%d)" % [org.name, expected, aabbs.size()])
 		var top_max := -INF
 		for box in aabbs:
@@ -3578,7 +3820,7 @@ func _test_hud_discreet_markers() -> void:
 		hud.call("cycle_target")
 	hud.call("_update_markers")
 	var markers: Array = hud.get("_markers")
-	_check(markers.size() == 10, "10 marker habitat")
+	_check(markers.size() == 18, "18 marker habitat")
 	var dash := root_ctrl.get_node("CockpitDashboard") as Control
 	var radar := root_ctrl.get_node("RadarMinimap") as Control
 	var bounds := root_ctrl.get_viewport_rect()
@@ -4021,16 +4263,17 @@ func _test_cloud_decks_scene() -> void:
 			xs[snappedf(v.x, 0.001)] = true
 		var keys: Array = xs.keys()
 		keys.sort()
-		_approx(float(keys[1]) - float(keys[0]), V.CLOUD_SNAP_STEP_M, 0.001, "passo dei vertici = snap 62.5 m")
+		_approx(float(keys[1]) - float(keys[0]), V.CLOUD_SNAP_STEP_M, 0.001, "passo dei vertici = snap 87.5 m")
 		var mat := layer.material_override as ShaderMaterial
 		_check(float(mat.get_shader_parameter("relief_height")) > 0.0, "rilievo 3D attivo su %s" % layer.name)
 		_check(mat.get_shader_parameter("sun_dir") is Vector3, "direzione del sole passata allo shader")
-		_check(fposmod(layer.position.x, V.CLOUD_SNAP_STEP_M) < 0.001 or fposmod(layer.position.x, V.CLOUD_SNAP_STEP_M) > V.CLOUD_SNAP_STEP_M - 0.001, "strato agganciato al passo di 62.5 m")
+		_check(fposmod(layer.position.x, V.CLOUD_SNAP_STEP_M) < 0.001 or fposmod(layer.position.x, V.CLOUD_SNAP_STEP_M) > V.CLOUD_SNAP_STEP_M - 0.001, "strato agganciato al passo di 87.5 m")
 	var billows: Array = visuals.get("cloud_billows")
-	_check(V.BILLOW_SPAN_M == 1200.0, "cumuli in un raggio di 1200 m")
-	_check(billows.size() == 28, "28 cumuli 3D (%d)" % billows.size())
+	_check(V.BILLOW_SPAN_M == 1800.0, "cumuli in un raggio di 1800 m")
+	_check(V.CLOUD_PLANE_SIZE == 5600.0 and V.CLOUD_SNAP_STEP_M == 87.5, "piano nuvole 5600 m, passo 87.5 m")
+	_check(billows.size() == 36, "36 cumuli 3D (%d)" % billows.size())
 	var root_b := visuals.get_node_or_null("CloudBillows")
-	_check(root_b != null and root_b.get_child_count() == 28, "contenitore CloudBillows")
+	_check(root_b != null and root_b.get_child_count() == 36, "contenitore CloudBillows")
 	var model := _model()
 	var lower := 0
 	var upper := 0
@@ -4053,7 +4296,7 @@ func _test_cloud_decks_scene() -> void:
 				"cumulo illuminato per pixel")
 			_check(m != null and is_equal_approx(m.roughness, 0.95) and m.emission_enabled and is_equal_approx(m.albedo_color.a, want_alpha),
 				"cumulo ruvido, emissione morbida, opacita' %.2f" % want_alpha)
-	_check(lower == 18 and upper == 10, "18 torri sul mare inferiore e 10 banchi sotto la volta (%d / %d)" % [lower, upper])
+	_check(lower == 22 and upper == 14, "22 torri sul mare inferiore e 14 banchi sotto la volta (%d / %d)" % [lower, upper])
 	# Deriva col vento e riposizionamento attorno al pilota.
 	var player := _scene.get_node_or_null("Player") as Node3D
 	var b0: Node3D = billows[0]
@@ -4152,11 +4395,12 @@ func _test_throttle_keys() -> void:
 func _test_doubled_drafts() -> void:
 	var want := {"colonne_thermique_nord": 180.0, "colonne_thermique_ouest": 160.0, "chute_des_profondeurs": 200.0,
 		"colonne_thermique_est": 220.0, "colonne_thermique_nord_ouest": 220.0, "abime_oriental": 220.0,
-		"styx_maelstrom": 150.0, "aquillon_cyclone": 130.0, "vortex_meridional": 160.0}
+		"styx_maelstrom": 150.0, "aquillon_cyclone": 130.0, "vortex_meridional": 160.0,
+		"colonne_thermique_extreme_est": 240.0, "colonne_thermique_extreme_ouest": 240.0, "maelstrom_sud_est": 180.0, "abime_sud_ouest": 220.0}
 	var from_json := _weather()
 	var fallback := WeatherSystemScript.new()
 	for w: WeatherSystemScript in [from_json, fallback]:
-		_check(w.cells.size() == 9, "9 celle")
+		_check(w.cells.size() == 13, "13 celle")
 		for c: Dictionary in w.cells:
 			_approx(float(c["radius_m"]), float(want[c["id"]]), 0.0, "%s raggio %.0f" % [c["id"], want[c["id"]]])
 	# Il flusso verticale copre il nuovo raggio: a 1.5x il vecchio raggio dall'asse c'e' ancora corrente.
@@ -4173,7 +4417,7 @@ func _test_doubled_drafts() -> void:
 	for b: Dictionary in blips:
 		if b["kind"] == "updraft":
 			px_up = maxf(px_up, float(b["radius_px"]))
-	_approx(px_up, 220.0 * RadarMinimapScript.RADAR_RADIUS_PX / RadarMinimapScript.RADAR_RANGE_M, 0.0001, "radar: raggio massimo updraft 220 m")
+	_approx(px_up, 240.0 * RadarMinimapScript.RADAR_RADIUS_PX / RadarMinimapScript.RADAR_RANGE_M, 0.0001, "radar: raggio massimo updraft 240 m")
 	radar.free()
 
 
@@ -4316,7 +4560,7 @@ func _test_launch_outward_scene() -> void:
 		_check(false, "Player e Habitats presenti")
 		return
 	var stations := habitats.get_children()
-	_check(stations.size() == 10, "10 habitat in scena")
+	_check(stations.size() == 18, "18 habitat in scena")
 	var collided_count := [0]
 	var on_collided := func(_s: float, _sev: float, _o: String) -> void: collided_count[0] += 1
 	player.connect("collided", on_collided)

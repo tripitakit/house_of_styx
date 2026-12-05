@@ -3,8 +3,9 @@ extends Node3D
 ## Habitat fluttuante costruito proceduralmente.
 ##
 ## L'origine del nodo coincide con il centro della superficie del pad di atterraggio.
-## Stili: "frontier_aerostat", "colony_relay", "colony_aerostat" (La Colonie, artificiali)
-## e "bio_trawler" (Causapscal-des-Profondeurs, organico).
+## Stili: "frontier_aerostat", "colony_relay", "colony_aerostat", "colony_spire",
+## "colony_catamaran", "colony_observatory" (La Colonie, artificiali) e "bio_trawler"
+## (Causapscal-des-Profondeurs, organico).
 
 signal pilot_entered_pad(station: Node3D, body: Node3D)
 signal pilot_exited_pad(station: Node3D, body: Node3D)
@@ -118,6 +119,15 @@ func _build() -> void:
 		"colony_aerostat":
 			beacon_color = Color(0.85, 0.92, 1.0)
 			_build_colony_aerostat()
+		"colony_spire":
+			beacon_color = Color(0.55, 0.95, 0.85)
+			_build_colony_spire()
+		"colony_catamaran":
+			beacon_color = Color(1.0, 0.82, 0.45)
+			_build_colony_catamaran()
+		"colony_observatory":
+			beacon_color = Color(0.75, 0.72, 1.0)
+			_build_colony_observatory()
 		_:
 			beacon_color = Color(1.0, 0.68, 0.25)
 			_build_frontier_aerostat()
@@ -195,6 +205,18 @@ func _build_hull() -> void:
 				_add_hull_shape(_cylinder_shape(2.0, 6.5), Vector3(2.0, 24.0, z), r90)
 			# Guglia superiore.
 			_add_hull_shape(_cylinder_shape(1.8, 12.0), Vector3(-34.0, 52.0, 0.0))
+		"colony_spire":
+			_add_hull_shape(_cylinder_shape(14.0, 10.0), Vector3(-28.0, 34.0, 0.0))
+			_add_hull_shape(_cylinder_shape(5.5, 28.0), Vector3(-28.0, 15.0, 0.0))
+			_add_hull_shape(_box_shape(Vector3(10.0, 4.0, 10.0)), Vector3(-28.0, 2.0, 0.0))
+		"colony_catamaran":
+			# Due scafi gemelli: le capsule (asse lungo X) restano sopra y = 15.5.
+			for z in [-17.0, 17.0]:
+				_add_hull_shape(_capsule_shape(10.5, 62.0), Vector3(-30.0, 26.0, z), r90)
+			_add_hull_shape(_box_shape(Vector3(16.0, 5.0, 12.0)), Vector3(-28.0, 3.0, 0.0))
+		"colony_observatory":
+			_add_hull_shape(_sphere_shape(12.5), Vector3(-30.0, 24.0, 0.0))
+			_add_hull_shape(_cylinder_shape(7.5, 16.0), Vector3(-30.0, 9.0, 0.0))
 		_:
 			_add_hull_shape(_capsule_shape(13.0, 52.0), Vector3(-24.0, 26.0, 0.0), r90)
 			_add_hull_shape(_box_shape(Vector3(18.0, 5.0, 8.0)), Vector3(-22.0, 2.0, 0.0))
@@ -516,6 +538,136 @@ func _build_colony_aerostat() -> void:
 		for x in [-46.0, -22.0]:
 			_add_cable(Vector3(x, 8.0, z), Vector3(x, 16.0, z * 1.6))
 	_add_mesh(self, _box(Vector3(14.0, 0.5, 4.0)), _iron_mat(), Vector3(-15.0, -0.25, 0.0))
+
+
+## Fleche Val-d'Or: guglia solare stratosferica. Guscio lenticolare avorio/ottone in cima a una
+## torre reticolare di ferro, 4 grandi ali solari radiali e 3 eliche controrotanti.
+func _build_colony_spire() -> void:
+	var hub := Vector3(-28.0, 34.0, 0.0)
+	_add_mesh(self, _sphere(1.0), _mat(Color(0.93, 0.9, 0.8), 0.4, 0.15), hub, Vector3.ZERO, Vector3(24.0, 10.0, 24.0))
+	# Anelli d'ottone sul guscio: equatore e due paralleli.
+	for dy in [-6.0, 0.0, 6.0]:
+		var k := sqrt(maxf(1.0 - (dy / 10.0) * (dy / 10.0), 0.05))
+		_add_mesh(self, _torus(0.97, 1.03), _brass_mat(), hub + Vector3(0.0, dy, 0.0), Vector3.ZERO, Vector3(24.0 * k, 1.0, 24.0 * k))
+	_add_mesh(self, _sphere(2.2), _emissive(Color(0.55, 0.95, 0.85), 1.6), hub + Vector3(0.0, 10.4, 0.0))
+	# Torre reticolare: 4 montanti, anelli d'ottone e controventi diagonali in ferro.
+	var tower := Vector3(-28.0, 0.0, 0.0)
+	for cx in [-1.0, 1.0]:
+		for cz in [-1.0, 1.0]:
+			_add_mesh(self, _cylinder(0.4, 27.0), _iron_mat(), tower + Vector3(cx * 2.6, 16.5, cz * 2.6))
+	for i in range(6):
+		var ty := 5.0 + float(i) * 4.6
+		_add_mesh(self, _torus(3.5, 3.85), _brass_mat(), tower + Vector3(0.0, ty, 0.0))
+		if i < 5:
+			for side in [-1.0, 1.0]:
+				_add_pipe(self, tower + Vector3(-2.6, ty, side * 2.6), tower + Vector3(2.6, ty + 4.6, side * 2.6), _iron_mat())
+				_add_pipe(self, tower + Vector3(side * 2.6, ty, -2.6), tower + Vector3(side * 2.6, ty + 4.6, 2.6), _iron_mat())
+	# Piattaforma di base con serbatoi in rame.
+	_add_mesh(self, _box(Vector3(10.0, 4.0, 10.0)), _iron_mat(), Vector3(-28.0, 2.0, 0.0))
+	_add_mesh(self, _box(Vector3(10.4, 0.4, 10.4)), _brass_mat(), Vector3(-28.0, 4.1, 0.0))
+	for z in [-3.0, 3.0]:
+		_add_mesh(self, _sphere(1.5), _copper_mat(), Vector3(-31.0, 5.6, z))
+		_add_mesh(self, _torus(1.4, 1.6), _brass_mat(), Vector3(-31.0, 5.6, z))
+	# Quattro grandi ali solari radiali blu-indaco su longheroni d'ottone.
+	for i in range(4):
+		var a := TAU * float(i) / 4.0
+		var dir := Vector3(cos(a), 0.0, sin(a))
+		_add_mesh(self, _box(Vector3(18.0, 0.5, 0.5)), _brass_mat(), hub + dir * 17.0, Vector3(0.0, -a, 0.0))
+		_add_mesh(self, _box(Vector3(14.0, 0.25, 7.0)), _mat(Color(0.12, 0.14, 0.45), 0.15, 0.35), hub + dir * 33.0 + Vector3(0.0, 0.4, 0.0), Vector3(0.0, -a, 0.0))
+		_add_mesh(self, _box(Vector3(14.2, 0.3, 0.4)), _brass_mat(), hub + dir * 33.0 + Vector3(0.0, 0.6, 0.0), Vector3(0.0, -a, 0.0))
+	# Tre eliche controrotanti sulla torre.
+	for i in range(3):
+		var py := 9.0 + float(i) * 7.0
+		var spin := 2.4 if i % 2 == 0 else -2.4
+		_add_mesh(self, _cylinder(0.9, 3.0), _copper_mat(), Vector3(-25.2, py, 0.0), Vector3(0.0, 0.0, PI * 0.5))
+		_add_propeller(Vector3(-23.4, py, 0.0), Vector3(0.0, PI * 0.5, 0.0), 3.4, 4, spin)
+	# Passerella verso il pad.
+	_add_mesh(self, _box(Vector3(8.0, 0.4, 3.0)), _iron_mat(), Vector3(-12.0, -0.2, 0.0))
+	_add_mesh(self, _box(Vector3(6.0, 0.4, 3.0)), _iron_mat(), Vector3(-19.0, -0.2, 0.0))
+
+
+## Catamaran Lac-Saint-Jean: due scafi dirigibili gemelli in tela crema-perla uniti da tre
+## ponti-trave, gondola centrale sospesa con oblo' caldi e doppie eliche di poppa.
+func _build_colony_catamaran() -> void:
+	var canvas := Color(0.92, 0.88, 0.76)
+	for z in [-17.0, 17.0]:
+		var center := Vector3(-30.0, 26.0, z)
+		_add_mesh(self, _sphere(1.0), _mat(canvas, 0.55, 0.1), center, Vector3.ZERO, Vector3(32.0, 11.0, 11.0))
+		for i in range(5):
+			var x := -0.8 + float(i) * 0.4
+			var r := sqrt(maxf(1.0 - x * x, 0.05))
+			_add_mesh(self, _torus(0.97, 1.03), _brass_mat(), center + Vector3(x * 32.0, 0.0, 0.0),
+				Vector3(0.0, 0.0, PI * 0.5), Vector3(r * 11.2, 1.0, r * 11.2))
+		_add_mesh(self, _sphere(0.6), _emissive(Color(1.0, 0.82, 0.45), 2.4), center + Vector3(-31.5, 0.0, 0.0))
+	# Tre ponti-trave trasversali in ferro con fasce d'ottone.
+	for x in [-44.0, -30.0, -16.0]:
+		_add_mesh(self, _box(Vector3(1.6, 1.6, 36.0)), _iron_mat(), Vector3(x, 22.0, 0.0))
+		_add_mesh(self, _box(Vector3(1.9, 1.9, 1.2)), _brass_mat(), Vector3(x, 22.0, -8.0))
+		_add_mesh(self, _box(Vector3(1.9, 1.9, 1.2)), _brass_mat(), Vector3(x, 22.0, 8.0))
+	# Gondola centrale sospesa ai ponti, con oblo' illuminati.
+	var gondola := Vector3(-28.0, 3.0, 0.0)
+	_add_mesh(self, _box(Vector3(16.0, 5.0, 12.0)), _iron_mat(), gondola)
+	_add_mesh(self, _box(Vector3(16.4, 0.5, 12.4)), _brass_mat(), gondola + Vector3(0.0, 2.6, 0.0))
+	_add_mesh(self, _box(Vector3(16.4, 0.4, 12.4)), _brass_mat(), gondola + Vector3(0.0, -2.4, 0.0))
+	_add_portholes(gondola, Vector2(16.0, 12.0), 6, Color(1.0, 0.72, 0.35))
+	for x in [-34.0, -22.0]:
+		for z in [-5.0, 5.0]:
+			_add_cable(Vector3(x, 5.5, z), Vector3(x * 1.04 + 1.0, 22.0, z))
+	# Doppie eliche di poppa, una per scafo.
+	for side in [-1.0, 1.0]:
+		var nacelle := Vector3(4.0, 26.0, side * 17.0)
+		_add_mesh(self, _cylinder(1.3, 4.0), _copper_mat(), nacelle, Vector3(0.0, 0.0, PI * 0.5))
+		_add_mesh(self, _torus(1.2, 1.5), _brass_mat(), nacelle, Vector3(0.0, 0.0, PI * 0.5))
+		_add_propeller(nacelle + Vector3(2.6, 0.0, 0.0), Vector3(0.0, PI * 0.5, 0.0), 4.2, 4, 2.8 * side)
+	# Cisterne in rame sotto la gondola e passerella verso il pad.
+	for z in [-2.5, 2.5]:
+		_add_mesh(self, _sphere(1.5), _copper_mat(), gondola + Vector3(-4.0, -3.7, z))
+		_add_mesh(self, _torus(1.4, 1.6), _brass_mat(), gondola + Vector3(-4.0, -3.7, z))
+	_add_mesh(self, _box(Vector3(10.0, 0.4, 3.0)), _iron_mat(), Vector3(-15.0, -0.2, 0.0))
+
+
+## Observatoire Charlevoix: cupola geodetica vetrata e dorata con due anelli giroscopici rotanti,
+## grande telescopio d'ottone su un corpo cilindrico di ferro, cisterne di rame inferiori.
+func _build_colony_observatory() -> void:
+	var dome := Vector3(-30.0, 24.0, 0.0)
+	_add_mesh(self, _sphere(12.0), _glass_mat(), dome)
+	# Nervature geodetiche dorate: 6 meridiani e 3 paralleli.
+	for i in range(6):
+		var a := PI * float(i) / 6.0
+		_add_mesh(self, _torus(11.9, 12.2), _brass_mat(), dome, Vector3(PI * 0.5, a, 0.0))
+	for dy in [-6.0, 0.0, 6.0]:
+		var k := sqrt(maxf(1.0 - (dy / 12.0) * (dy / 12.0), 0.05))
+		_add_mesh(self, _torus(11.9 * k, 12.2 * k), _brass_mat(), dome + Vector3(0.0, dy, 0.0))
+	# Anelli giroscopici concentrici (ruotano attorno a un asse nel proprio piano).
+	var gyro_a := _add_spinner(dome, Vector3.ZERO, 0.7)
+	gyro_a.name = "GyroRingOuter"
+	_add_mesh(gyro_a, _torus(8.0, 8.5), _brass_mat(), Vector3.ZERO)
+	var gyro_b := _add_spinner(dome, Vector3(0.0, PI * 0.5, 0.0), -0.5)
+	gyro_b.name = "GyroRingInner"
+	_add_mesh(gyro_b, _torus(5.6, 6.0), _copper_mat(), Vector3.ZERO)
+	_add_mesh(self, _sphere(2.2), _emissive(Color(0.75, 0.72, 1.0), 1.8), dome)
+	# Corpo cilindrico in ferro con fasce d'ottone.
+	_add_mesh(self, _cylinder(7.5, 16.0), _iron_mat(), Vector3(-30.0, 9.0, 0.0))
+	for y in [2.0, 9.0, 16.0]:
+		_add_mesh(self, _torus(7.4, 7.9), _brass_mat(), Vector3(-30.0, y, 0.0))
+	for i in range(8):
+		var a := TAU * float(i) / 8.0
+		_add_mesh(self, _cylinder(0.5, 0.15), _emissive(Color(1.0, 0.85, 0.55), 1.8),
+			Vector3(-30.0 + cos(a) * 7.55, 9.0, sin(a) * 7.55), Vector3(PI * 0.5, -a + PI * 0.5, 0.0))
+	# Grande telescopio tubolare in ottone, inclinato verso +X.
+	var dir := Vector3(cos(0.7), sin(0.7), 0.0)
+	var base := Vector3(-24.0, 31.0, 0.0)
+	var tube := _add_mesh(self, _cylinder(1.3, 16.0), _brass_mat(), base + dir * 8.0)
+	tube.basis = Basis(Vector3.UP.cross(dir).normalized(), Vector3.UP.angle_to(dir))
+	var lens := _add_mesh(self, _cylinder(1.0, 0.3), _emissive(Color(0.75, 0.72, 1.0), 2.2), base + dir * 16.1)
+	lens.basis = tube.basis
+	_add_mesh(self, _torus(1.3, 1.7), _copper_mat(), base + dir * 3.0, Vector3(0.0, 0.0, 0.7 - PI * 0.5))
+	# Cisterne in rame sotto il corpo e passerella verso il pad.
+	for x in [-36.0, -24.0]:
+		for z in [-4.5, 4.5]:
+			_add_mesh(self, _sphere(2.2), _copper_mat(), Vector3(x, -1.8, z))
+			_add_mesh(self, _torus(2.1, 2.4), _brass_mat(), Vector3(x, -1.8, z))
+	_add_mesh(self, _box(Vector3(12.5, 0.4, 3.0)), _iron_mat(), Vector3(-16.25, -0.2, 0.0))
 
 
 # --- Elementi steampunk riutilizzabili ----------------------------------------------

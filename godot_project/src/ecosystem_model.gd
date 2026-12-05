@@ -26,9 +26,9 @@ const DEFAULT_WIND_SPEED_MS: float = 65.0
 const WIND_GUST_RATIO: float = 0.14           # modulazione +-14% su X -> vx sempre > 0
 const DRIFT_Z_MEANDER: float = 0.20           # meandro laterale su Z (zero collisioni tra quote)
 ## Corridoio del vento: chi esce sottovento rientra dal bordo sopravento.
-const CORRIDOR_X_MIN: float = -1700.0
-const CORRIDOR_X_MAX: float = 1700.0
-const CORRIDOR_SPAN_M: float = 3400.0
+const CORRIDOR_X_MIN: float = -3200.0
+const CORRIDOR_X_MAX: float = 3200.0
+const CORRIDOR_SPAN_M: float = 6400.0
 const MAX_DRIFT_RADIUS_M: float = 200.0
 const MAX_DRIFT_SPEED_MS: float = 12.0
 ## Fase d'orbita tra gruppi diversi e respiro individuale sfasato tra membri.
@@ -75,6 +75,11 @@ const DEFAULT_LAYERS: Array = [
 	{"alt_km": 65.0, "wind_speed_ms": 100.0},
 	{"alt_km": 70.0, "wind_speed_ms": 108.0},
 ]
+
+## Varianti visive ammesse (campo "variant" di singoli, branchi e mandrie); altro -> "standard".
+const VARIANT_STANDARD: String = "standard"
+const TRAWLER_VARIANTS: Array = ["standard", "bathyscaphe", "siphonophore", "dredge_brig"]
+const FLOATER_VARIANTS: Array = ["standard", "crowned", "lantern"]
 
 const PROFILE_WILD_FLOATER: Dictionary = {"energy": 0.0, "oxygen": 0.6, "balloon_gas": 0.45, "cooling": 0.5, "acid_repair": 0.0, "wing_repair": 0.0}
 const PROFILE_TRAWLER: Dictionary = {"energy": 0.65, "oxygen": 0.85, "balloon_gas": 0.85, "cooling": 0.8, "acid_repair": 0.6, "wing_repair": 0.0}
@@ -207,6 +212,12 @@ static func compute_wrapped_position(spec: Dictionary, time_s: float) -> Vector3
 	return pos - Vector3(corridor_wrap_shift(group_x), 0.0, 0.0)
 
 
+## Variante visiva valida per il tipo di organismo ("standard" se sconosciuta).
+static func variant_for(kind: String, variant: String) -> String:
+	var allowed: Array = TRAWLER_VARIANTS if kind == KIND_TRAWLER else FLOATER_VARIANTS
+	return variant if variant in allowed else VARIANT_STANDARD
+
+
 static func world_y_for_alt(alt_km: float) -> float:
 	return (_finite(alt_km, ALTITUDE_MIN_KM) - ALTITUDE_MIN_KM) * WORLD_Y_PER_KM
 
@@ -280,6 +291,7 @@ func _make(src: Dictionary, kind: String, group_id: String, member_index: int, g
 		"bob_speed": BOB_SPEED_BASE + BOB_SPEED_STEP * float(member_index % 3),
 		"bob_phase": float(member_index) * MEMBER_BOB_PHASE_STEP + group_phase * 0.5,
 		"crown_top_y": crown_top_y(kind, r),
+		"variant": variant_for(kind, str(src.get("variant", VARIANT_STANDARD))),
 		"is_safe_respawn": false,
 	}
 

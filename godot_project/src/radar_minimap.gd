@@ -7,7 +7,7 @@ extends Control
 ## Convenzione: heading 0 = muso verso -Z (Nord). In alto sul radar c'e' sempre il muso.
 
 const RADAR_SIZE: Vector2 = Vector2(180.0, 180.0)
-const RADAR_RANGE_M: float = 800.0
+const RADAR_RANGE_M: float = 1400.0
 const RADAR_RADIUS_PX: float = 78.0
 const ALT_DELTA_THRESHOLD_KM: float = 0.3
 const WORLD_Y_PER_KM: float = 40.0

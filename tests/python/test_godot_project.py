@@ -72,6 +72,14 @@ HABITAT_IDS = {
     "belvedere_zenith": ("Belvedere Zenith", 62.2, "colony_relay"),
     "observatoire_montreal": ("Observatoire Montreal", 62.8, "colony_relay"),
     "plateforme_gaspe": ("Plateforme Gaspe", 54.4, "colony_relay"),
+    "fleche_val_dor": ("Fleche Val-d'Or", 58.6, "colony_spire"),
+    "catamaran_lac_st_jean": ("Catamaran Lac-Saint-Jean", 60.2, "colony_catamaran"),
+    "observatoire_charlevoix": ("Observatoire Charlevoix", 62.4, "colony_observatory"),
+    "aiguille_saguenay": ("Aiguille du Saguenay", 59.8, "colony_spire"),
+    "catamaran_rimouski": ("Catamaran Rimouski", 61.0, "colony_catamaran"),
+    "observatoire_tadoussac": ("Observatoire Tadoussac", 62.6, "colony_observatory"),
+    "tour_magog": ("Tour de Magog", 58.9, "colony_spire"),
+    "catamaran_ungava": ("Catamaran Ungava", 61.8, "colony_catamaran"),
 }
 HABITAT_POS = {
     "relais_daquillon": [0.0, 0.0], "causapscal_profondeurs": [320.0, -240.0],
@@ -79,6 +87,10 @@ HABITAT_POS = {
     "tour_daquillon_est": [1180.0, 260.0], "bastion_saint_exupery": [-1120.0, 220.0],
     "citadelle_boreale": [960.0, -980.0], "belvedere_zenith": [-180.0, -1420.0],
     "observatoire_montreal": [-820.0, -1120.0], "plateforme_gaspe": [760.0, 820.0],
+    "fleche_val_dor": [2150.0, -720.0], "catamaran_lac_st_jean": [-2250.0, -580.0],
+    "observatoire_charlevoix": [1650.0, -1850.0], "aiguille_saguenay": [-1550.0, -2100.0],
+    "catamaran_rimouski": [2480.0, 1280.0], "observatoire_tadoussac": [-1880.0, 1620.0],
+    "tour_magog": [640.0, 1980.0], "catamaran_ungava": [-2680.0, 320.0],
 }
 
 BINARY_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".glb", ".gltf", ".obj", ".fbx",
@@ -598,9 +610,20 @@ def test_json_habitats(data):
     assert [h["id"] for h in data["habitats"] if h.get("is_spawn")] == ["relais_daquillon"]
     for hid, pos in HABITAT_POS.items():
         assert habitats[hid]["pos_xz"] == pos, hid
-    assert len(data["habitats"]) == 10
+    assert len(data["habitats"]) == 18
     high = [h for h in data["habitats"] if h["alt_km"] >= 58.0]
-    assert len(high) >= 6 and max(h["alt_km"] for h in data["habitats"]) == 62.8
+    assert len(high) == 14 and max(h["alt_km"] for h in data["habitats"]) == 62.8
+    # Gli 8 habitat nuovi (alta quota 58.6-62.6 km) distano >= 500 m da tutti gli altri.
+    new_ids = [i for i in HABITAT_IDS if i in ("fleche_val_dor", "catamaran_lac_st_jean", "observatoire_charlevoix", "aiguille_saguenay",
+                                               "catamaran_rimouski", "observatoire_tadoussac", "tour_magog", "catamaran_ungava")]
+    assert len(new_ids) == 8
+    for hid in new_ids:
+        assert 58.6 <= habitats[hid]["alt_km"] <= 62.6
+        for other in data["habitats"]:
+            if other["id"] != hid:
+                assert math.dist(habitats[hid]["pos_xz"], other["pos_xz"]) >= 500.0, (hid, other["id"])
+    styles = [h["style"] for h in data["habitats"]]
+    assert (styles.count("colony_spire"), styles.count("colony_catamaran"), styles.count("colony_observatory")) == (3, 3, 2)
 
 
 def test_atmosphere_reference_values(data, atmo_c):
@@ -1160,7 +1183,7 @@ def count_strikes(wc, cells, pos, alt, seconds, dt=1.0 / 60.0):
 
 def test_weather_cells_schema(data):
     cells = data["weather_cells"]
-    assert len(cells) == 9
+    assert len(cells) == 13
     keys = {"id", "kind", "pos_xz", "alt_km", "radius_m", "height_km", "vertical_ms", "swirl_ms", "lightning_rate"}
     for c in cells:
         assert keys <= set(c), "campi mancanti in %s" % c.get("id")
@@ -1178,7 +1201,7 @@ def test_weather_cells_schema(data):
     for c in downs:
         assert 47.0 <= c["alt_km"] <= 51.0 and c["vertical_ms"] <= -8.0
     # Le sezioni esistenti restano intatte.
-    assert len(data["layers"]) == 7 and len(data["habitats"]) == 10 and "constants" in data
+    assert len(data["layers"]) == 7 and len(data["habitats"]) == 18 and "constants" in data
 
 
 def test_weather_cells_do_not_swallow_habitat_pads(data):
@@ -1315,7 +1338,7 @@ def test_no_audio_or_binary_files_added():
         assert p.suffix.lower() not in exts, p
 
 
-def radar_project(player_xz, heading_deg, target_xz, range_m=800.0, radius_px=78.0):
+def radar_project(player_xz, heading_deg, target_xz, range_m=1400.0, radius_px=78.0):
     dx, dz = target_xz[0] - player_xz[0], target_xz[1] - player_xz[1]
     dist = math.hypot(dx, dz)
     if range_m <= 0.0 or radius_px <= 0.0:
@@ -1334,7 +1357,7 @@ def radar_project(player_xz, heading_deg, target_xz, range_m=800.0, radius_px=78
 
 def test_radar_constants_and_place():
     c = gd_constants("src/radar_minimap.gd")
-    assert c["RADAR_RANGE_M"] == 800.0 and c["RADAR_RADIUS_PX"] == 78.0
+    assert c["RADAR_RANGE_M"] == 1400.0 and c["RADAR_RADIUS_PX"] == 78.0
     assert "const RADAR_SIZE: Vector2 = Vector2(180.0, 180.0)" in read("src/radar_minimap.gd")
     hud = read("src/hud_controller.gd")
     assert "_place(radar_minimap, Control.PRESET_BOTTOM_RIGHT, -196.0, -196.0, -16.0, -16.0)" in hud
@@ -1342,12 +1365,12 @@ def test_radar_constants_and_place():
 
 
 def test_radar_projection_heading_up():
-    off, clamped, _ = radar_project((0.0, 0.0), 0.0, (0.0, -400.0))
+    off, clamped, _ = radar_project((0.0, 0.0), 0.0, (0.0, -700.0))
     assert off == pytest.approx((0.0, -39.0)) and not clamped
     off, _, _ = radar_project((0.0, 0.0), 0.0, (300.0, 0.0))
     assert off[0] > 0.0 and abs(off[1]) < 1e-9
-    off, clamped, dist = radar_project((0.0, 0.0), 0.0, (0.0, 2000.0))
-    assert clamped and math.hypot(*off) == pytest.approx(78.0) and dist == 2000.0
+    off, clamped, dist = radar_project((0.0, 0.0), 0.0, (0.0, 2800.0))
+    assert clamped and math.hypot(*off) == pytest.approx(78.0) and dist == 2800.0
     off, _, _ = radar_project((100.0, 50.0), 90.0, (500.0, 50.0))
     assert off[1] < 0.0 and abs(off[0]) < 1e-9
     text = read("src/radar_minimap.gd")
@@ -1409,6 +1432,58 @@ def test_steampunk_pilot_source():
     assert float(re.search(r"func _brass_mat\(\).*?_mat\(BRASS_COLOR, [0-9.]+, ([0-9.]+)\)", text, re.S).group(1)) >= 0.6
 
 
+def test_new_habitat_styles_source():
+    text = read("src/habitat_station.gd")
+    build = func_body(text, "_build")
+    for style, color, fn in (("colony_spire", "Color(0.55, 0.95, 0.85)", "_build_colony_spire()"),
+                             ("colony_catamaran", "Color(1.0, 0.82, 0.45)", "_build_colony_catamaran()"),
+                             ("colony_observatory", "Color(0.75, 0.72, 1.0)", "_build_colony_observatory()")):
+        arm = build[build.index('"%s":' % style):]
+        assert "beacon_color = %s" % color in arm[:120] and fn in arm[:160], style
+    hull = func_body(text, "_build_hull")
+    for k in ('"colony_spire":', '"colony_catamaran":', '"colony_observatory":',
+              "_cylinder_shape(14.0, 10.0), Vector3(-28.0, 34.0, 0.0)", "_cylinder_shape(5.5, 28.0), Vector3(-28.0, 15.0, 0.0)",
+              "_box_shape(Vector3(10.0, 4.0, 10.0)), Vector3(-28.0, 2.0, 0.0)",
+              "for z in [-17.0, 17.0]:", "_capsule_shape(10.5, 62.0), Vector3(-30.0, 26.0, z), r90",
+              "_box_shape(Vector3(16.0, 5.0, 12.0)), Vector3(-28.0, 3.0, 0.0)",
+              "_sphere_shape(12.5), Vector3(-30.0, 24.0, 0.0)", "_cylinder_shape(7.5, 16.0), Vector3(-30.0, 9.0, 0.0)"):
+        assert k in hull, k
+    # Ogni stile nuovo: ottone, elementi rotanti o eliche, passerella verso il pad.
+    spire = func_body(text, "_build_colony_spire")
+    assert spire.count("_add_propeller(") == 1 and "for i in range(3):" in spire and "-2.4" in spire, "3 eliche controrotanti"
+    assert "for i in range(4):" in spire and "Color(0.12, 0.14, 0.45)" in spire, "4 ali solari blu-indaco"
+    assert "Vector3(24.0, 10.0, 24.0)" in spire
+    cat = func_body(text, "_build_colony_catamaran")
+    assert "for z in [-17.0, 17.0]:" in cat and "Vector3(32.0, 11.0, 11.0)" in cat and "for x in [-44.0, -30.0, -16.0]:" in cat
+    assert "_add_portholes(gondola, Vector2(16.0, 12.0)" in cat and "_add_propeller(" in cat
+    obs = func_body(text, "_build_colony_observatory")
+    assert obs.count("_add_spinner(") == 2 and "_glass_mat()" in obs and "_sphere(12.0)" in obs and "GyroRingOuter" in obs
+    for name in ("_build_colony_spire", "_build_colony_catamaran", "_build_colony_observatory"):
+        body = func_body(text, name)
+        assert body.count("_brass_mat()") >= 3 and "_iron_mat()" in body and "_copper_mat()" in body, name
+        assert "Vector3(-12.0, -0.2, 0.0)" in body or "Vector3(-15.0, -0.2, 0.0)" in body or "Vector3(-16.25, -0.2, 0.0)" in body, "passerella " + name
+    for style in ("colony_spire", "colony_catamaran", "colony_observatory"):
+        assert style in text.split("class_name")[1].split("signal")[0], "stile documentato"
+
+
+def test_new_habitat_hulls_clear_of_approach():
+    """Le forme nuove stanno sopra y = 11 oppure fuori dal cilindro d'approccio (r 10.5)."""
+    for style in ("colony_spire", "colony_catamaran", "colony_observatory"):
+        for kind, dims, pos, rotz in HULL_SHAPES[style]:
+            if kind == "sphere":
+                half = (dims[0], dims[0], dims[0])
+            elif kind == "box":
+                half = (dims[0] / 2, dims[1] / 2, dims[2] / 2)
+            elif kind == "cylinder":
+                half = (dims[0], dims[1] / 2, dims[0])
+            else:
+                half = (dims[1] / 2, dims[0], dims[0]) if rotz else (dims[0], dims[1] / 2, dims[0])
+            x_clear = pos[0] + half[0] < -10.5 or pos[0] - half[0] > 10.5
+            z_clear = pos[2] + half[2] < -10.5 or pos[2] - half[2] > 10.5
+            above = pos[1] - half[1] >= 11.0
+            assert x_clear or z_clear or above, (style, kind, pos)
+
+
 def test_steampunk_habitat_source():
     text = read("src/habitat_station.gd")
     for helper in ("func _brass_mat()", "func _copper_mat()", "func _iron_mat()", "func _glass_mat()"):
@@ -1416,7 +1491,8 @@ def test_steampunk_habitat_source():
     for const in ("const PAD_RADIUS: float = 10.0", "const DOCK_HEIGHT: float = 1.4"):
         assert const in text
     styles_with_spinners = 0
-    for style in ("_build_frontier_aerostat", "_build_bio_trawler", "_build_colony_relay", "_build_colony_aerostat"):
+    for style in ("_build_frontier_aerostat", "_build_bio_trawler", "_build_colony_relay", "_build_colony_aerostat",
+                  "_build_colony_spire", "_build_colony_catamaran", "_build_colony_observatory"):
         body = func_body(text, style)
         assert body.count("_brass_mat()") >= 3, "%s senza ottone" % style
         if "_add_propeller(" in body or "_add_spinner(" in body:
@@ -1922,12 +1998,12 @@ def test_ecosystem_json_schema(data):
     ids = set()
     for s in eco["solo_floaters"]:
         assert set(s) >= {"id", "name", "alt_km", "pos_xz", "radius_m", "drift_radius_m", "drift_speed_ms"}
-        assert 48.0 <= s["alt_km"] <= 61.0 and len(s["pos_xz"]) == 2
+        assert 48.0 <= s["alt_km"] <= 61.5 and len(s["pos_xz"]) == 2
         ids.add(s["id"])
     for g in eco["floater_flocks"]:
         assert 48.0 <= g["alt_km"] <= 59.0
     for g in eco["trawler_groups"]:
-        assert 46.5 <= g["alt_km"] <= 48.5 or 50.5 <= g["alt_km"] <= 52.5, g["id"]
+        assert 45.6 <= g["alt_km"] <= 48.5 or 50.5 <= g["alt_km"] <= 52.5, g["id"]
     for g in eco["floater_flocks"] + eco["trawler_groups"]:
         assert set(g) >= {"id", "name", "alt_km", "center_xz", "drift_radius_m", "drift_speed_ms", "members"}
         for m in g["members"]:
@@ -1984,7 +2060,7 @@ def test_ecosystem_model_constants(eco_c):
     assert c["WIND_DRIFT_SCALE"] == gd_constants("src/flight_physics.gd")["WIND_DRIFT_SCALE"] == 0.12
     assert (c["WIND_COUPLING_FLOATER"], c["WIND_COUPLING_TRAWLER"]) == (0.90, 0.65)
     assert (c["DEFAULT_WIND_SPEED_MS"], c["WIND_GUST_RATIO"], c["DRIFT_Z_MEANDER"]) == (65.0, 0.14, 0.20)
-    assert (c["CORRIDOR_X_MIN"], c["CORRIDOR_X_MAX"], c["CORRIDOR_SPAN_M"]) == (-1700.0, 1700.0, 3400.0)
+    assert (c["CORRIDOR_X_MIN"], c["CORRIDOR_X_MAX"], c["CORRIDOR_SPAN_M"]) == (-3200.0, 3200.0, 6400.0)
     assert c["CORRIDOR_X_MAX"] - c["CORRIDOR_X_MIN"] == c["CORRIDOR_SPAN_M"]
 
 
@@ -2156,7 +2232,7 @@ def test_ecosystem_wind_drift_replica(data, eco_c):
         vxs = [eco_velocity(eco_c, o, i * 0.5)[0] for i in range(1200)]
         assert min(vxs) > 0.0, o["id"]
         if o["kind"] == "trawler":
-            assert 4.5 <= o["wind_vx"] <= 5.6, (o["id"], o["wind_vx"])
+            assert 4.3 <= o["wind_vx"] <= 5.6, (o["id"], o["wind_vx"])
         else:
             assert 6.7 <= o["wind_vx"] <= 10.0, (o["id"], o["wind_vx"])
     assert orgs["floater_solitaire_haut"]["wind_vx"] > orgs["flock_soufre_profond_0"]["wind_vx"] + 1.0
@@ -2173,7 +2249,7 @@ def test_ecosystem_wind_sampling_replica(data, eco_c, alt, expected):
     assert eco_wind([], 52.0, eco_c) == 65.0
 
 
-@pytest.mark.parametrize("x,shift", [(0.0, 0.0), (1699.0, 0.0), (1701.0, 3400.0), (-1700.0, 0.0), (-1701.0, -3400.0), (5200.0, 6800.0)])
+@pytest.mark.parametrize("x,shift", [(0.0, 0.0), (3199.0, 0.0), (3201.0, 6400.0), (-3200.0, 0.0), (-3201.0, -6400.0), (9700.0, 12800.0)])
 def test_corridor_wrap_replica(eco_c, x, shift):
     assert eco_wrap_shift(eco_c, x) == shift
     assert eco_c["CORRIDOR_X_MIN"] <= x - shift < eco_c["CORRIDOR_X_MAX"]
@@ -2427,6 +2503,11 @@ HULL_SHAPES = {
     "colony_aerostat": [("capsule", (18.0, 74.0), (-34.0, 30.0, 0.0), True), ("cylinder", (14.5, 10.5), (-34.0, 4.5, 0.0), False),
                         ("cylinder", (2.0, 6.5), (2.0, 24.0, -10.0), True), ("cylinder", (2.0, 6.5), (2.0, 24.0, 10.0), True),
                         ("cylinder", (1.8, 12.0), (-34.0, 52.0, 0.0), False)],
+    "colony_spire": [("cylinder", (14.0, 10.0), (-28.0, 34.0, 0.0), False), ("cylinder", (5.5, 28.0), (-28.0, 15.0, 0.0), False),
+                     ("box", (10.0, 4.0, 10.0), (-28.0, 2.0, 0.0), False)],
+    "colony_catamaran": [("capsule", (10.5, 62.0), (-30.0, 26.0, -17.0), True), ("capsule", (10.5, 62.0), (-30.0, 26.0, 17.0), True),
+                         ("box", (16.0, 5.0, 12.0), (-28.0, 3.0, 0.0), False)],
+    "colony_observatory": [("sphere", (12.5,), (-30.0, 24.0, 0.0), False), ("cylinder", (7.5, 16.0), (-30.0, 9.0, 0.0), False)],
 }
 
 
@@ -2641,7 +2722,7 @@ NEW_CELLS = {
 NEW_SOLOS = {"floater_titane_nord": (59.0, [420.0, -1080.0], 26.5), "floater_ombre_ouest": (55.4, [-980.0, -480.0], 21.0),
              "floater_derive_sud": (52.6, [-320.0, 560.0], 17.5), "floater_zephir_haut": (60.2, [-620.0, -1380.0], 14.0)}
 NEW_GROUPS = {
-    "flock_couronne_haute": (58.2, [640.0, -760.0], [18.0, 10.5, 5.5, 8.0]),
+    "flock_couronne_haute": (57.0, [640.0, -760.0], [18.0, 10.5, 5.5, 8.0]),
     "flock_ouest_vent": (53.6, [-1150.0, -140.0], [16.0, 9.0, 5.0, 11.5]),
     "flock_crepuscule_sud": (50.4, [220.0, 740.0], [20.0, 9.5, 5.8, 12.0]),
     "herd_colonie_nord": (52.2, [-720.0, -860.0], [16.0, 13.0, 12.0]),
@@ -2650,17 +2731,81 @@ NEW_GROUPS = {
 }
 
 
+NEW_CELLS_2 = {
+    "colonne_thermique_extreme_est": ("updraft", [2040.0, -1120.0], 54.0, 240.0, 8.0, 11.5, 2.0, 0.0),
+    "colonne_thermique_extreme_ouest": ("updraft", [-2060.0, -960.0], 55.0, 240.0, 8.0, 11.5, 2.0, 0.0),
+    "maelstrom_sud_est": ("storm_vortex", [1260.0, 1780.0], 46.5, 180.0, 6.0, 6.5, 14.0, 0.40),
+    "abime_sud_ouest": ("downdraft", [-1860.0, 1120.0], 49.0, 220.0, 5.0, -10.0, 4.0, 0.12),
+}
+NEW_HERDS = {
+    "herd_tremblay_abysse": (45.6, [-1480.0, -1420.0], "dredge_brig"), "herd_marechal_fosse": (46.2, [1820.0, 1460.0], "bathyscaphe"),
+    "herd_bouchard_derive": (47.0, [-2360.0, 1340.0], "siphonophore"), "herd_desrosiers_soufre": (45.8, [2320.0, -1380.0], "dredge_brig"),
+    "herd_vaillancourt_styx": (46.8, [480.0, -2180.0], "bathyscaphe"),
+}
+
+
+def test_expanded_world_new_content(data):
+    cells = {c["id"]: c for c in data["weather_cells"]}
+    for cid, (kind, pos, alt, r, h, v, sw, lr) in NEW_CELLS_2.items():
+        c = cells[cid]
+        assert (c["kind"], c["pos_xz"], c["alt_km"], c["radius_m"], c["height_km"], c["vertical_ms"], c["swirl_ms"], c["lightning_rate"]) == (kind, pos, alt, r, h, v, sw, lr), cid
+    eco = data["ecosystem"]
+    herds = {g["id"]: g for g in eco["trawler_groups"]}
+    for gid, (alt, center, variant) in NEW_HERDS.items():
+        g = herds[gid]
+        assert (g["alt_km"], g["center_xz"], g["variant"], len(g["members"])) == (alt, center, variant, 3), gid
+    centers = [herds[g]["center_xz"] for g in NEW_HERDS]
+    for i, a in enumerate(centers):
+        for b in centers[i + 1:]:
+            assert math.dist(a, b) > 700.0
+    # Varianti ammesse: solo valori noti per tipo; i gruppi storici restano "standard" (campo assente).
+    for g in eco["trawler_groups"]:
+        assert g.get("variant", "standard") in ("standard", "bathyscaphe", "siphonophore", "dredge_brig"), g["id"]
+    variants = [g.get("variant", "standard") for g in eco["trawler_groups"]]
+    assert variants.count("dredge_brig") == 2 and variants.count("bathyscaphe") == 2 and variants.count("siphonophore") == 1
+    for s in eco["solo_floaters"] + eco["floater_flocks"]:
+        assert s.get("variant", "standard") in ("standard", "crowned", "lantern"), s["id"]
+    assert any(s.get("variant") == "crowned" for s in eco["solo_floaters"]) and any(s.get("variant") == "lantern" for s in eco["solo_floaters"])
+    assert 49.6 <= min(s["alt_km"] for s in eco["solo_floaters"]) and max(s["alt_km"] for s in eco["solo_floaters"]) <= 61.2
+    for s in eco["solo_floaters"]:
+        assert abs(s["pos_xz"][1]) <= 2500.0 and -3200.0 <= s["pos_xz"][0] < 3200.0, s["id"]
+
+
+def test_expanded_world_clear_of_habitat_pads(data, eco_c):
+    """Nessun organismo attraversa un pad lungo la deriva (replica del controllo del runner GD)."""
+    habitats = data["habitats"]
+    orgs = eco_organisms(data, eco_c)
+    for o in orgs:
+        for h in habitats:
+            pad = (h["pos_xz"][0], (h["alt_km"] - eco_c["ALTITUDE_MIN_KM"]) * eco_c["WORLD_Y_PER_KM"], h["pos_xz"][1])
+            for i in range(0, 601, 3):
+                p = eco_wrapped(eco_c, o, i * 2.0)
+                assert math.dist(p, pad) - o["radius_m"] >= 35.0, (o["id"], h["id"], i)
+
+
+def test_expanded_visual_constants():
+    cam = read("src/chase_camera.gd")
+    assert "far = 8500.0" in func_body(cam, "_ready")
+    c = gd_constants("src/atmosphere_visuals.gd")
+    assert (c["CLOUD_PLANE_SIZE"], c["CLOUD_SNAP_STEP_M"], c["CLOUD_SUBDIVISIONS"]) == (5600.0, 87.5, 64)
+    assert (c["BILLOW_SPAN_M"], c["BILLOW_CLUSTER_COUNT"], c["BILLOW_LOWER_COUNT"]) == (1800.0, 36, 22)
+    # La nebbia delle nuvole sfuma entro il bordo della mesh (lato = 65 * 87.5 = 5687.5 m).
+    assert c["CLOUD_PLANE_SIZE"] * 0.5 < c["CLOUD_SNAP_STEP_M"] * (c["CLOUD_SUBDIVISIONS"] + 1) * 0.5
+
+
 def test_expanded_world_counts(data, eco_c):
     eco = data["ecosystem"]
-    assert len(data["habitats"]) == 10 and len(data["weather_cells"]) == 9
-    assert len(eco["solo_floaters"]) >= 7 and len(eco["floater_flocks"]) >= 5 and len(eco["trawler_groups"]) >= 5
-    assert sum(len(g["members"]) for g in eco["floater_flocks"]) == 21
-    assert sum(len(g["members"]) for g in eco["trawler_groups"]) == 16
+    assert len(data["habitats"]) == 18 and len(data["weather_cells"]) == 13
+    assert (len(eco["solo_floaters"]), len(eco["floater_flocks"]), len(eco["trawler_groups"])) == (15, 7, 10)
+    assert sum(len(g["members"]) for g in eco["floater_flocks"]) == 29
+    assert sum(len(g["members"]) for g in eco["trawler_groups"]) == 31
     orgs = eco_organisms(data, eco_c)
-    assert len(orgs) == 44
+    assert len(orgs) == 75 == 44 + 15 + 8 + 8
     for o in orgs:
         x = o["base_center"][0] + o["member_offset"][0]
+        z = o["base_center"][2] + o["member_offset"][2]
         assert eco_c["CORRIDOR_X_MIN"] <= x < eco_c["CORRIDOR_X_MAX"], o["id"]
+        assert abs(z) <= 2600.0, o["id"]
 
 
 def test_expanded_world_spec_values(data):
@@ -2693,6 +2838,117 @@ def test_default_cells_and_layers_match_json(data):
     assert "else DEFAULT_LAYERS" in load
 
 
+def test_organism_variant_source():
+    text = read("src/floating_organism.gd")
+    eco = read("src/ecosystem_model.gd")
+    assert 'var variant: String = "standard"' in text
+    cfg = func_body(text, "configure")
+    assert 'EcosystemModelScript.variant_for(organism_kind, str(spec.get("variant", EcosystemModelScript.VARIANT_STANDARD)))' in cfg
+    ec = gd_constants("src/ecosystem_model.gd")
+    assert 'const TRAWLER_VARIANTS: Array = ["standard", "bathyscaphe", "siphonophore", "dredge_brig"]' in eco
+    assert 'const FLOATER_VARIANTS: Array = ["standard", "crowned", "lantern"]' in eco
+    assert 'variant if variant in allowed else VARIANT_STANDARD' in func_body(eco, "variant_for")
+    assert '"variant": variant_for(kind, str(src.get("variant", VARIANT_STANDARD)))' in func_body(eco, "_make")
+    assert ec["CROWN_DOCK_HEIGHT"] == 1.4
+    disp = func_body(text, "_build_trawler")
+    for k in ('"bathyscaphe":', "_build_trawler_bathyscaphe()", '"siphonophore":', "_build_trawler_siphonophore()",
+              '"dredge_brig":', "_build_trawler_dredge_brig()", "_build_trawler_standard()", "_build_trawler_crown()"):
+        assert k in disp, k
+    for name, rgb in (("TRAWLER_BATHY_SKIN", "0.16, 0.27, 0.34"), ("TRAWLER_SIPHON_SKIN", "0.32, 0.36, 0.20"),
+                      ("TRAWLER_SIPHON_SAC", "0.58, 0.44, 0.22"), ("TRAWLER_BRIG_SKIN", "0.20, 0.32, 0.26")):
+        assert "const %s: Color = Color(%s)" % (name, rgb) in text, name
+    # Ogni modello: cupola a crown_top_y (tutti), corona/faro comuni, reti in _tentacles, niente trasparenze.
+    for name, skin in (("_build_trawler_standard", "TRAWLER_SKIN"), ("_build_trawler_bathyscaphe", "TRAWLER_BATHY_SKIN"),
+                       ("_build_trawler_siphonophore", "TRAWLER_SIPHON_SKIN"), ("_build_trawler_dredge_brig", "TRAWLER_BRIG_SKIN")):
+        body = func_body(text, name)
+        assert '_add_dome(%s, "Dome")' % skin in body, name
+        assert "_add_trawl_nets(" in body, name
+    crown = func_body(text, "_build_trawler_crown")
+    assert '"CrownRing"' in crown and "_beacon_light = OmniLight3D.new()" in crown
+    assert "_tentacles.append(pivot)" in func_body(text, "_add_trawl_nets")
+    bathy = func_body(text, "_build_trawler_bathyscaphe")
+    assert '"Bathysphere"' in bathy and "for i in range(6):" in bathy and "_add_rotor(" in bathy and "for side in [-1.0, 1.0]:" in bathy
+    assert "_add_trawl_nets(brass, 4, 0.7, 0.5, 1.2, 2.0)" in bathy, "gabbie pesanti"
+    siph = func_body(text, "_build_trawler_siphonophore")
+    assert '"Chamber_%d"' in siph and '"SideFin_%d_%d"' in siph and "_sacs.append(cm)" in siph
+    brig = func_body(text, "_build_trawler_dredge_brig")
+    assert '"DeflectorSail"' in brig and '"Outrigger_%d"' in brig and "_add_strut(" in brig and "sail_x := -r * 1.05" in brig
+    for name in ("_build_trawler_standard", "_build_trawler_bathyscaphe", "_build_trawler_siphonophore", "_build_trawler_dredge_brig",
+                 "_add_floater_crowned", "_add_floater_lantern", "_add_trawl_nets", "_add_rotor", "_add_hull_band", "_add_strut"):
+        assert "TRANSPARENCY_ALPHA" not in func_body(text, name) and "_translucent" not in func_body(text, name), name
+    wild = func_body(text, "_build_wild_floater")
+    assert '"crowned":' in wild and "_add_floater_crowned()" in wild and '"lantern":' in wild and "_add_floater_lantern(vein)" in wild
+    crowned = func_body(text, "_add_floater_crowned")
+    assert '"GoldCrest_%d"' in crowned and '"CrestSac_%d"' in crowned and "for i in range(8):" in crowned and "for i in range(6):" in crowned
+    lantern = func_body(text, "_add_floater_lantern")
+    assert '"RimLantern_%d"' in lantern and "for i in range(12):" in lantern
+    proc = func_body(text, "_process")
+    assert "for rotor in _rotors:" in proc and "rotor.rotate_object_local(Vector3.FORWARD, delta * BATHY_PROP_SPEED)" in proc
+
+
+def organism_hull_tops(variant, r):
+    """Replica delle sommita' (y locale) dei collider di FloatingOrganism._build_hull per un trawler."""
+    h = r * 0.58
+    top_limit = h - 1.0 - 0.05
+    band_h = max(h * 1.05, 0.8)
+    tops = [top_limit, -h * 0.60 + max(h * 0.85, 0.8) * 0.5]
+    if variant == "bathyscaphe":
+        tops.append(-h * 0.15 + min(r * 0.5, top_limit + h * 0.15 - 0.01))
+        tops.append(-h * 1.1 - r * 0.3 + r * 0.3)
+    elif variant == "siphonophore":
+        for k in (0.36, 0.42, 0.42, 0.34):
+            tops.append(-h * 0.4 + r * k)
+    elif variant == "dredge_brig":
+        hy = -h * 0.3
+        tops.append(hy + min(r * 0.38, top_limit - hy - 0.01))
+        tops += [hy + r * 0.1 + r * 0.34] * 2
+    else:
+        tops.append(-h * 0.25 + r * 0.36)
+        tops.append(-h * 1.15 + max(r * 0.24, 1.8) * 0.5)
+        tops.append(-h * 0.15 + min(r * 0.48, top_limit + h * 0.15 - 0.01))
+    return tops, band_h, top_limit
+
+
+@pytest.mark.parametrize("variant", ["standard", "bathyscaphe", "siphonophore", "dredge_brig"])
+def test_trawler_variant_hull_below_crown_replica(variant):
+    for i in range(0, 53):
+        r = 4.0 + 0.5 * i
+        tops, _band, top_limit = organism_hull_tops(variant, r)
+        crown = r * 0.58
+        assert max(tops) <= crown - 1.0 + 1e-9, (variant, r, max(tops), crown)
+        assert max(tops) <= top_limit + 1e-9
+
+
+def test_trawler_hull_shape_counts_source():
+    text = read("src/floating_organism.gd")
+    count = func_body(text, "trawler_hull_shape_count")
+    for k in ('"bathyscaphe":', "return 4", '"siphonophore":', "return 6", '"dredge_brig":', "return 5", "2 + TRAWLER_LOBE_COUNT + 2"):
+        assert k in count, k
+    hull = func_body(text, "_build_hull")
+    for k in ('"bathyscaphe":', '"siphonophore":', '"dredge_brig":', "siphonophore_chambers(r, h)", "bathysphere_center(r, h)",
+              "brig_outrigger_center(r, h, side)", "cap_d.radius = minf(r * 0.38, top_limit - brig_hull_y(h) - 0.01)",
+              "cap_b.radius = minf(r * 0.5, top_limit + h * 0.15 - 0.01)",
+              "sp.radius = r * 0.36", "trawler_gondola_size(r)"):
+        assert k in hull, k
+    chambers = func_body(text, "siphonophore_chambers")
+    assert "[0.36, 0.42, 0.42, 0.34]" in chambers and "(float(i) - 1.5) * r * 0.72, -h * 0.4" in chambers
+    assert "Vector3(0.0, -h * 1.1 - r * 0.3, 0.0)" in func_body(text, "bathysphere_center")
+    assert "Vector3(0.0, brig_hull_y(h) + r * 0.1, side * r * 1.25)" in func_body(text, "brig_outrigger_center")
+
+
+def test_organism_variant_data_variants_replica(data):
+    """Le varianti del JSON arrivano a ogni membro dei gruppi (stessa variante per tutto il gruppo)."""
+    for g in data["ecosystem"]["trawler_groups"]:
+        assert g.get("variant", "standard") in ("standard", "bathyscaphe", "siphonophore", "dredge_brig")
+    allowed = {"trawler": {"standard", "bathyscaphe", "siphonophore", "dredge_brig"}, "wild_floater": {"standard", "crowned", "lantern"}}
+
+    def variant_for(kind, v):
+        return v if v in allowed[kind] else "standard"
+    assert variant_for("trawler", "crowned") == "standard" and variant_for("wild_floater", "dredge_brig") == "standard"
+    assert variant_for("trawler", "siphonophore") == "siphonophore" and variant_for("wild_floater", "lantern") == "lantern"
+    assert variant_for("trawler", "") == "standard" and variant_for("wild_floater", "boh") == "standard"
+
+
 def test_opaque_styx_organism_source():
     c = gd_constants("src/floating_organism.gd")
     text = read("src/floating_organism.gd")
@@ -2712,7 +2968,7 @@ def test_opaque_styx_organism_source():
     trawl = func_body(text, "_build_trawler")
     for k in ('_add_dome(TRAWLER_SKIN, "Dome")', "bulge.radius = r * 0.62", "bulge.height = r * 1.1", "(float(i) - 1.0) * r * 0.55",
               "trawler_lobe_positions(r, h)", '"Gondola"', "_emissive(PORTHOLE_COLOR, PORTHOLE_ENERGY)", '"TailFin"',
-              '"CopperTank_%d"', "for i in range(6):", '"Cage"', '"CrownRing"'):
+              '"CopperTank_%d"', "_add_trawl_nets(brass, 6, 0.6, 0.7, 1.5, 0.5)", '"Cage"', '"CrownRing"'):
         assert k in trawl + text, k
     assert c["PORTHOLE_ENERGY"] == 2.2 and "const PORTHOLE_COLOR: Color = Color(1.0, 0.78, 0.36)" in text
     assert c["TRAWLER_LOBE_COUNT"] == 4
@@ -3482,13 +3738,13 @@ def test_cloud_decks_two_oceans():
     # Nessuno strato dentro il canyon di quiete 51-56.5 km.
     assert all(not (51.0 <= float(a) <= 56.5) for a, _r, _s in decks)
     c = gd_constants("src/atmosphere_visuals.gd")
-    assert c["CLOUD_PLANE_SIZE"] == 4000.0 and c["CLOUD_SUBDIVISIONS"] == 64 and c["CLOUD_SNAP_STEP_M"] == 62.5
-    assert c["BILLOW_CLUSTER_COUNT"] == 28 and c["BILLOW_LOWER_COUNT"] == 18 and c["BILLOW_SPAN_M"] == 1200.0
+    assert c["CLOUD_PLANE_SIZE"] == 5600.0 and c["CLOUD_SUBDIVISIONS"] == 64 and c["CLOUD_SNAP_STEP_M"] == 87.5
+    assert c["BILLOW_CLUSTER_COUNT"] == 36 and c["BILLOW_LOWER_COUNT"] == 22 and c["BILLOW_SPAN_M"] == 1800.0
     assert (c["BILLOW_LOWER_ALPHA"], c["BILLOW_UPPER_ALPHA"]) == (0.78, 0.72)
     assert (c["BILLOW_LOWER_EMISSION"], c["BILLOW_UPPER_EMISSION"], c["BILLOW_ROUGHNESS"]) == (0.18, 0.22, 0.95)
     assert "const BILLOW_LOWER_ALT_KM: Vector2 = Vector2(50.3, 50.8)" in text
     assert "const BILLOW_UPPER_ALT_KM: Vector2 = Vector2(56.2, 56.7)" in text
-    # PlaneMesh: suddivisioni + 1 segmenti -> passo dei vertici = lato / 65 = 62.5 m (= snap).
+    # PlaneMesh: suddivisioni + 1 segmenti -> passo dei vertici = lato / 65 = 87.5 m (= snap).
     assert "const CLOUD_MESH_SIZE_M: float = CLOUD_SNAP_STEP_M * (CLOUD_SUBDIVISIONS + 1)" in text
     build = func_body(text, "_build_clouds")
     for k in ("plane.subdivide_width = CLOUD_SUBDIVISIONS", "plane.subdivide_depth = CLOUD_SUBDIVISIONS",

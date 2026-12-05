@@ -22,12 +22,12 @@ const LIGHTNING_LIGHT_ENERGY: float = 16.0
 const CELL_RING_COUNT: int = 7
 const CELL_RING_FLOW_SPEED: float = 0.12
 
-const CLOUD_PLANE_SIZE: float = 4000.0
+const CLOUD_PLANE_SIZE: float = 5600.0
 ## Griglia degli strati: 64 suddivisioni. PlaneMesh crea suddivisioni + 1 segmenti, quindi il
-## lato della mesh e' 65 * 62.5 m: il passo dei vertici coincide con lo snap (niente
+## lato della mesh e' 65 * 87.5 m: il passo dei vertici coincide con lo snap (niente
 ## "nuoto" del rilievo mentre gli strati seguono il pilota).
 const CLOUD_SUBDIVISIONS: int = 64
-const CLOUD_SNAP_STEP_M: float = 62.5
+const CLOUD_SNAP_STEP_M: float = 87.5
 const CLOUD_MESH_SIZE_M: float = CLOUD_SNAP_STEP_M * (CLOUD_SUBDIVISIONS + 1)
 const FOG_DENSITY_SCALE: float = 0.55
 ## Fascia di quiete tra i due oceani di nuvole.
@@ -44,10 +44,10 @@ const CALM_SKY_TOP: Color = Color(0.68, 0.78, 0.88)
 const CALM_SKY_HORIZON: Color = Color(0.96, 0.88, 0.68)
 const CALM_SKY_TOP_MIX: float = 0.55
 const CALM_SKY_HORIZON_MIX: float = 0.5
-## Cumuli volumetrici: 18 torri sul mare inferiore, 10 banchi sotto la volta superiore.
-const BILLOW_CLUSTER_COUNT: int = 28
-const BILLOW_LOWER_COUNT: int = 18
-const BILLOW_SPAN_M: float = 1200.0
+## Cumuli volumetrici: 22 torri sul mare inferiore, 14 banchi sotto la volta superiore.
+const BILLOW_CLUSTER_COUNT: int = 36
+const BILLOW_LOWER_COUNT: int = 22
+const BILLOW_SPAN_M: float = 1800.0
 const BILLOW_LOWER_ALT_KM: Vector2 = Vector2(50.3, 50.8)
 const BILLOW_UPPER_ALT_KM: Vector2 = Vector2(56.2, 56.7)
 const BILLOW_LOWER_ALPHA: float = 0.78

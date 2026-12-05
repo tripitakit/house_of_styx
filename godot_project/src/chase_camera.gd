@@ -46,7 +46,7 @@ func _ready() -> void:
 	top_level = true
 	fov = base_fov
 	near = 0.2
-	far = 6000.0
+	far = 8500.0
 	current = true
 
 

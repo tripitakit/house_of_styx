@@ -20,7 +20,7 @@ Graphics, audio and animations are all procedural: the project uses no external 
 - **Wings:** they fold in a dive and in a steep climb; collisions damage them up to total failure, and only habitats can repair them.
 - **Suit:** energy, oxygen, heat and acid wear.
 - **Emergency balloon:** deploys in flight and retracts the wings.
-- **World:** 10 habitats, 44 organisms drifting with the wind, weather cells with storms, lightning and drafts.
+- **World:** a 6.4 km wide corridor with 18 habitats (spires, catamarans, observatories and more), 75 organisms drifting with the wind (four trawler models, floater variants), weather cells with storms, lightning and drafts.
 - **Collisions:** impacts with bounce and suit damage, plus sound, camera shake and visor flash cues.
 - **Cockpit:** gauges, radar, flight instruments and pause menu.
 

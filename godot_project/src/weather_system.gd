@@ -57,6 +57,10 @@ const DEFAULT_CELLS: Array = [
 	{"id": "colonne_thermique_nord_ouest", "kind": "updraft", "pos_xz": [-680.0, -760.0], "alt_km": 55.5, "radius_m": 220.0, "height_km": 8.0, "vertical_ms": 11.0, "swirl_ms": 2.0, "lightning_rate": 0.0},
 	{"id": "vortex_meridional", "kind": "storm_vortex", "pos_xz": [-540.0, 680.0], "alt_km": 46.8, "radius_m": 160.0, "height_km": 6.0, "vertical_ms": 7.0, "swirl_ms": 14.5, "lightning_rate": 0.42},
 	{"id": "abime_oriental", "kind": "downdraft", "pos_xz": [1080.0, 640.0], "alt_km": 49.0, "radius_m": 220.0, "height_km": 5.0, "vertical_ms": -10.0, "swirl_ms": 4.0, "lightning_rate": 0.12},
+	{"id": "colonne_thermique_extreme_est", "kind": "updraft", "pos_xz": [2040.0, -1120.0], "alt_km": 54.0, "radius_m": 240.0, "height_km": 8.0, "vertical_ms": 11.5, "swirl_ms": 2.0, "lightning_rate": 0.0},
+	{"id": "colonne_thermique_extreme_ouest", "kind": "updraft", "pos_xz": [-2060.0, -960.0], "alt_km": 55.0, "radius_m": 240.0, "height_km": 8.0, "vertical_ms": 11.5, "swirl_ms": 2.0, "lightning_rate": 0.0},
+	{"id": "maelstrom_sud_est", "kind": "storm_vortex", "pos_xz": [1260.0, 1780.0], "alt_km": 46.5, "radius_m": 180.0, "height_km": 6.0, "vertical_ms": 6.5, "swirl_ms": 14.0, "lightning_rate": 0.4},
+	{"id": "abime_sud_ouest", "kind": "downdraft", "pos_xz": [-1860.0, 1120.0], "alt_km": 49.0, "radius_m": 220.0, "height_km": 5.0, "vertical_ms": -10.0, "swirl_ms": 4.0, "lightning_rate": 0.12},
 ]
 
 var cells: Array = []
