@@ -1283,8 +1283,9 @@ def test_procedural_audio_source():
     text = read("src/procedural_audio.gd")
     c = gd_constants("src/procedural_audio.gd")
     assert c["MIX_RATE"] == 22050.0 and c["BUFFER_LENGTH_S"] == 0.12
-    assert c["ENGINE_FREQ_MIN"] == 880.0 and c["ENGINE_FREQ_MAX"] == 2900.0
-    assert c["ENGINE_WHINE_Q"] >= 12.0 and c["ENGINE_MAX_AMP"] <= 0.16 and c["ENGINE_SMOOTH_RATE"] == 6.5
+    assert c["ENGINE_FREQ_MIN"] == 420.0 and c["ENGINE_FREQ_MAX"] == 1200.0
+    assert c["ENGINE_JET_FREQ_MIN"] == 240.0 and c["ENGINE_JET_FREQ_MAX"] == 720.0 and c["ENGINE_WHINE2_MAX_HZ"] == 1950.0
+    assert c["ENGINE_MAX_AMP"] <= 0.16 and c["ENGINE_SMOOTH_RATE"] == 6.5
     assert c["ALARM_FREQ_MIN"] == 440.0 and c["ALARM_FREQ_MAX"] == 560.0
     assert c["ALARM_PULSE_HZ"] == 1.2 and c["ALARM_DUTY"] == 0.28 and c["ALARM_MAX_AMP"] <= 0.10
     assert c["THUNDER_FREQ_MIN"] == 24.0 and c["THUNDER_FREQ_MAX"] == 58.0
@@ -3272,6 +3273,8 @@ def test_soft_alarm_and_engine_source():
     assert "clampf(ENGINE_SMOOTH_RATE * dt, 0.0, 1.0)" in synth
     for k in ("ENGINE_MAX_AMP", "ENGINE_WHINE_Q", "ENGINE_WHINE2_Q", "ENGINE_JET_Q", "svf_bp_coeffs(", "_svf_step(noise"):
         assert k in synth, k
+    assert "jet * 0.95 + wh1 * 0.90 + wh2 * 0.25 + sin(TAU * _engine_phase) * 0.06" in synth
+    assert "minf(freq * 1.6, minf(ENGINE_WHINE2_MAX_HZ, rate * SVF_MAX_FC_RATIO))" in synth
     # Micro-turbina: nessuna fondamentale grave ne' modulazione lenta di pale.
     for old in ("_fifth_phase", "_prop_phase", "_fan_lp", "ENGINE_AIR_CUTOFF_HZ", "blades"):
         assert old not in text, old
@@ -3509,18 +3512,25 @@ def test_cloud_decks_two_oceans():
 
 
 def test_helmet_wind_constants_and_source():
-    """Vento: corpo scuro e basso + due sibili SVF ad alta risonanza sui toni alti."""
+    """Vento: corpo scuro + due sibili SVF legati ad airspeed, raffiche aperiodiche (niente sirena)."""
     text = read("src/procedural_audio.gd")
     c = gd_constants("src/procedural_audio.gd")
-    assert (c["WIND_CUTOFF_MIN_HZ"], c["WIND_CUTOFF_MAX_HZ"]) == (110.0, 340.0)
-    assert c["WIND_BODY_GAIN"] <= 0.3
-    assert c["WIND_WHISTLE1_MIN_HZ"] >= 1200.0 and c["WIND_WHISTLE1_Q"] >= 15.0 and c["WIND_WHISTLE2_Q"] >= 20.0
-    assert c["WIND_WHISTLE2_MIN_HZ"] > c["WIND_WHISTLE1_MIN_HZ"] and c["WIND_WHISTLE2_MAX_HZ"] > c["WIND_WHISTLE1_MAX_HZ"]
+    assert (c["WIND_CUTOFF_MIN_HZ"], c["WIND_CUTOFF_MAX_HZ"], c["WIND_BODY_GAIN"]) == (110.0, 340.0, 0.34)
+    assert (c["WIND_WHISTLE1_MIN_HZ"], c["WIND_WHISTLE1_MAX_HZ"], c["WIND_WHISTLE1_Q"]) == (1100.0, 2400.0, 7.5)
+    assert (c["WIND_WHISTLE2_MIN_HZ"], c["WIND_WHISTLE2_MAX_HZ"], c["WIND_WHISTLE2_Q"]) == (1850.0, 3600.0, 10.0)
+    assert c["WIND_WHISTLE_SPEED_REF_MS"] == 65.0 and c["WIND_WHISTLE_GAIN"] == 0.36
+    assert c["WIND_WHISTLE1_Q"] < 12.0 and c["WIND_WHISTLE2_Q"] < 12.0
     body = func_body(text, "synthesize_buffer")
     assert "lerpf(WIND_CUTOFF_MIN_HZ, WIND_CUTOFF_MAX_HZ, wind_amt)" in body
     assert "_wind_lp2 * wind_amt * WIND_BODY_GAIN" in body
+    assert "0.0 if docked else clampf(airspeed / WIND_WHISTLE_SPEED_REF_MS, 0.0, 1.0)" in body
+    assert "pow(speed_norm, 1.35)" in body
+    assert "_wind_gust_lp += gust_alpha * (noise - _wind_gust_lp)" in body
+    assert "lerpf(WIND_WHISTLE1_MIN_HZ, WIND_WHISTLE1_MAX_HZ, speed_norm)" in body
+    assert "lerpf(WIND_WHISTLE2_MIN_HZ, WIND_WHISTLE2_MAX_HZ, speed_norm)" in body
     assert "svf_bp_coeffs(wf1, WIND_WHISTLE1_Q, rate)" in body and "svf_bp_coeffs(wf2, WIND_WHISTLE2_Q, rate)" in body
-    assert "_svf_step(noise, c1, 1)" in body and "_svf_step(noise, c2, 2)" in body
+    assert "_svf_step(noise, " in body
+    assert "_whistle_lfo" not in text and "var _wind_gust_lp: float = 0.0" in text
     assert "WIND_MAX_GAIN" not in text and "wind_amt *= 0.25" in body
 
 
@@ -3579,34 +3589,34 @@ def test_svf_source_matches_replica():
     assert gd_constants("src/procedural_audio.gd")["SVF_MAX_FC_RATIO"] == 0.42
 
 
-def helmet_wind_stats(c, seconds=0.75, rate=22050.0, volume=0.35):
+def helmet_wind_stats(c, airspeed, seconds=0.75, rate=22050.0, volume=0.35, wind_ms=80.0, turb=1.5):
     """Replica del ramo vento di synthesize_buffer: (rms, rapporto differenziale/rms)."""
     rnd = __import__("random").Random(7)
-    airspeed, wind_ms, turb = 70.0, 100.0, 1.5
     amt = clamp(airspeed / 75.0 * 0.6 + wind_ms / 108.0 * 0.25 + turb * 0.1, 0.0, 1.0)
     cutoff = c["WIND_CUTOFF_MIN_HZ"] + (c["WIND_CUTOFF_MAX_HZ"] - c["WIND_CUTOFF_MIN_HZ"]) * amt
     alpha = clamp(2.0 * math.pi * cutoff / rate, 0.0, 1.0)
     dt = 1.0 / rate
+    speed_norm = clamp(airspeed / c["WIND_WHISTLE_SPEED_REF_MS"], 0.0, 1.0)
     gust_rate = clamp(turb, 0.0, 3.0)
-    wgain = c["WIND_WHISTLE_GAIN"] * amt ** 1.15
+    gust_alpha = clamp(math.tau * (0.9 + 0.6 * gust_rate) * dt, 0.0, 1.0)
+    whistle_amt = speed_norm ** 1.35 * min(1.0, 0.85 + 0.15 * gust_rate)
     f1, f2 = SvfReplica(), SvfReplica()
-    lp = lp2 = 0.0
-    ph1 = ph2 = 0.0
+    lp = lp2 = gust_lp = 0.0
     out = []
     for _ in range(int(seconds * rate)):
         noise = rnd.uniform(-1.0, 1.0)
         lp += alpha * (noise - lp)
         lp2 += alpha * (lp - lp2)
+        gust_lp += gust_alpha * (noise - gust_lp)
         s = lp2 * amt * c["WIND_BODY_GAIN"]
-        ph1 = (ph1 + (0.37 + 0.18 * gust_rate) * dt) % 1.0
-        ph2 = (ph2 + (0.23 + 0.11 * gust_rate) * dt) % 1.0
-        lfo1 = math.sin(math.tau * ph1)
-        gust = 0.5 + 0.5 * lfo1
-        wf1 = (c["WIND_WHISTLE1_MIN_HZ"] + (c["WIND_WHISTLE1_MAX_HZ"] - c["WIND_WHISTLE1_MIN_HZ"]) * amt) * (0.90 + 0.13 * lfo1)
-        wf2 = (c["WIND_WHISTLE2_MIN_HZ"] + (c["WIND_WHISTLE2_MAX_HZ"] - c["WIND_WHISTLE2_MIN_HZ"]) * amt) * (0.91 + 0.11 * math.sin(math.tau * ph2))
-        bp1 = f1.step(noise, svf_bp_coeffs(wf1, c["WIND_WHISTLE1_Q"], rate))
-        bp2 = f2.step(noise, svf_bp_coeffs(wf2, c["WIND_WHISTLE2_Q"], rate))
-        s += (bp1 * (0.45 + 0.55 * gust) + bp2 * (0.35 + 0.65 * (1.0 - gust)) * 0.75) * wgain
+        if whistle_amt > 0.0001:
+            g_mod = clamp(gust_lp * 18.0, -1.0, 1.0)
+            wf1 = (c["WIND_WHISTLE1_MIN_HZ"] + (c["WIND_WHISTLE1_MAX_HZ"] - c["WIND_WHISTLE1_MIN_HZ"]) * speed_norm) * (1.0 + 0.05 * g_mod)
+            wf2 = (c["WIND_WHISTLE2_MIN_HZ"] + (c["WIND_WHISTLE2_MAX_HZ"] - c["WIND_WHISTLE2_MIN_HZ"]) * speed_norm) * (1.0 - 0.04 * g_mod)
+            bp1 = f1.step(noise, svf_bp_coeffs(wf1, c["WIND_WHISTLE1_Q"], rate))
+            bp2 = f2.step(noise, svf_bp_coeffs(wf2, c["WIND_WHISTLE2_Q"], rate))
+            wgain = c["WIND_WHISTLE_GAIN"] * whistle_amt * (0.85 + 0.25 * max(0.0, g_mod))
+            s += (bp1 * 0.65 + bp2 * 0.45) * wgain
         out.append(clamp(s * volume * 2.0, -1.0, 1.0))
     out = out[len(out) // 3:]
     rms = math.sqrt(sum(v * v for v in out) / len(out))
@@ -3614,11 +3624,14 @@ def helmet_wind_stats(c, seconds=0.75, rate=22050.0, volume=0.35):
     return rms, diff / max(rms, 1e-6)
 
 
-def test_helmet_wind_whistle_replica():
+def test_helmet_wind_whistle_follows_airspeed_replica():
     c = gd_constants("src/procedural_audio.gd")
-    rms, hf = helmet_wind_stats(c)
-    assert 0.005 < rms < 0.14
-    assert hf > 0.35, "sibilo risonante: molta energia nei toni alti (il vecchio passa-basso dava < 0.16)"
+    slow, mid, fast = (helmet_wind_stats(c, v) for v in (5.0, 25.0, 70.0))
+    assert fast[0] < 0.14 and fast[0] > 0.005
+    assert fast[1] > 0.35, "sibilo risonante ad alta velocita'"
+    assert slow[1] < 0.16, "da fermi niente fischio nonostante il vento zonale"
+    assert fast[0] > mid[0] * 1.8, "il sibilo cresce con la velocita'"
+    assert slow[1] < mid[1] < fast[1]
 
 
 def test_engine_turbine_replica_pitch_rises_with_thrust():
@@ -3632,20 +3645,19 @@ def test_engine_turbine_replica_pitch_rises_with_thrust():
         jfreq = c["ENGINE_JET_FREQ_MIN"] + (c["ENGINE_JET_FREQ_MAX"] - c["ENGINE_JET_FREQ_MIN"]) * load
         cj = svf_bp_coeffs(jfreq, c["ENGINE_JET_Q"], rate)
         c1 = svf_bp_coeffs(freq, c["ENGINE_WHINE_Q"], rate)
-        c2 = svf_bp_coeffs(min(freq * 1.9, rate * c["SVF_MAX_FC_RATIO"]), c["ENGINE_WHINE2_Q"], rate)
+        c2 = svf_bp_coeffs(min(freq * 1.6, min(c["ENGINE_WHINE2_MAX_HZ"], rate * c["SVF_MAX_FC_RATIO"])), c["ENGINE_WHINE2_Q"], rate)
         phase, prev, crossings, n = 0.0, 0.0, 0, 22050
         for _ in range(n):
             x = rnd.uniform(-1.0, 1.0)
             phase = (phase + freq / rate) % 1.0
-            v = jet.step(x, cj) * 0.55 + w1.step(x, c1) * 1.55 + w2.step(x, c2) * 0.85 + math.sin(math.tau * phase) * 0.10
+            v = jet.step(x, cj) * 0.95 + w1.step(x, c1) * 0.90 + w2.step(x, c2) * 0.25 + math.sin(math.tau * phase) * 0.06
             if (v < 0.0) != (prev < 0.0):
                 crossings += 1
             prev = v
         return crossings * 0.5 * rate / n
 
     low, high = zero_cross_hz(0.2), zero_cross_hz(1.0)
-    assert low > 800.0
-    assert high > low * 1.3
+    assert high > low * 1.25
 
 
 def test_cloud_shader_contrast():

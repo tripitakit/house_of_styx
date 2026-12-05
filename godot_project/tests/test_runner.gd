@@ -2501,9 +2501,11 @@ func _test_suit_relaxed_balance() -> void:
 
 func _test_audio_engine_alarm() -> void:
 	var A := ProceduralAudioScript
-	_approx(A.ENGINE_FREQ_MIN, 880.0, 0.0, "ENGINE_FREQ_MIN 880")
-	_approx(A.ENGINE_FREQ_MAX, 2900.0, 0.0, "ENGINE_FREQ_MAX 2900")
-	_check(A.ENGINE_WHINE_Q >= 12.0 and A.ENGINE_WHINE2_Q >= 8.0, "sibilo della turbina ad alta risonanza")
+	_approx(A.ENGINE_FREQ_MIN, 420.0, 0.0, "ENGINE_FREQ_MIN 420")
+	_approx(A.ENGINE_FREQ_MAX, 1200.0, 0.0, "ENGINE_FREQ_MAX 1200")
+	_approx(A.ENGINE_JET_FREQ_MIN, 240.0, 0.0, "ENGINE_JET_FREQ_MIN 240")
+	_approx(A.ENGINE_JET_FREQ_MAX, 720.0, 0.0, "ENGINE_JET_FREQ_MAX 720")
+	_approx(A.ENGINE_WHINE2_MAX_HZ, 1950.0, 0.0, "ENGINE_WHINE2_MAX_HZ 1950")
 	_check(A.ENGINE_MAX_AMP <= 0.16, "ENGINE_MAX_AMP <= 0.16")
 	_approx(A.ALARM_FREQ_MIN, 440.0, 0.0, "ALARM_FREQ_MIN 440")
 	_approx(A.ALARM_FREQ_MAX, 560.0, 0.0, "ALARM_FREQ_MAX 560")
@@ -2532,12 +2534,11 @@ func _test_audio_engine_alarm() -> void:
 	for i in range(1, b_eng.size()):
 		d_eng += (b_eng[i] - b_eng[i - 1]) * (b_eng[i] - b_eng[i - 1])
 	var hf_eng := sqrt(d_eng / float(b_eng.size() - 1)) / maxf(rms_eng, 0.000001)
-	_check(hf_eng > 0.4, "motore acuto da micro-turbina (rapporto %.3f > 0.4, il vecchio era ~0.13)" % hf_eng)
+	_check(hf_eng > 0.28 and hf_eng < 0.70, "motore caldo da micro-turbina (rapporto %.3f in 0.28..0.70)" % hf_eng)
 	# Piu' spinta = tono piu' alto (passaggi per lo zero al secondo).
 	var zc_low := _zero_cross_rate(A, engine, 0.2)
 	var zc_high := _zero_cross_rate(A, engine, 1.0)
-	_check(zc_high > zc_low * 1.3, "spinta 1.0 piu' acuta di 0.2 (%.0f vs %.0f Hz)" % [zc_high, zc_low])
-	_check(zc_low > 800.0, "anche a spinta bassa il tono e' acuto (%.0f Hz)" % zc_low)
+	_check(zc_high > zc_low * 1.25, "spinta 1.0 piu' acuta di 0.2 (%.0f vs %.0f Hz)" % [zc_high, zc_low])
 	# Attacco morbido: il primo blocco breve e' piu' piano del regime.
 	var a_attack: Node = A.new()
 	var b_attack: PackedFloat32Array = a_attack.call("synthesize_buffer", 512, engine)
@@ -3923,18 +3924,26 @@ func _test_audio_svf_bandpass() -> void:
 ## Sibilo del vento sui toni alti, ad alta risonanza.
 func _test_audio_helmet_wind() -> void:
 	var A := ProceduralAudioScript
-	_check(A.WIND_WHISTLE1_MIN_HZ >= 1200.0 and A.WIND_WHISTLE1_Q >= 15.0 and A.WIND_WHISTLE2_Q >= 20.0, "costanti sibilo del vento")
-	_check(A.WIND_WHISTLE2_MIN_HZ > A.WIND_WHISTLE1_MIN_HZ and A.WIND_WHISTLE2_MAX_HZ > A.WIND_WHISTLE1_MAX_HZ, "secondo sibilo piu' acuto del primo")
-	_check(A.WIND_CUTOFF_MIN_HZ == 110.0 and A.WIND_CUTOFF_MAX_HZ == 340.0 and A.WIND_BODY_GAIN <= 0.3, "corpo del vento scuro e basso")
+	_check(A.WIND_WHISTLE1_MIN_HZ == 1100.0 and A.WIND_WHISTLE1_MAX_HZ == 2400.0 and A.WIND_WHISTLE1_Q == 7.5, "primo sibilo 1100..2400 Hz, Q 7.5")
+	_check(A.WIND_WHISTLE2_MIN_HZ == 1850.0 and A.WIND_WHISTLE2_MAX_HZ == 3600.0 and A.WIND_WHISTLE2_Q == 10.0, "secondo sibilo 1850..3600 Hz, Q 10")
+	_check(A.WIND_WHISTLE1_Q < 12.0 and A.WIND_WHISTLE2_Q < 12.0, "risonanza ariosa, niente fischietto")
+	_check(A.WIND_WHISTLE_SPEED_REF_MS == 65.0, "riferimento velocita' del sibilo 65 m/s")
+	_check(A.WIND_CUTOFF_MIN_HZ == 110.0 and A.WIND_CUTOFF_MAX_HZ == 340.0, "corpo del vento scuro e basso")
+	# Niente LFO ciclico da sirena: le raffiche sono rumore filtrato.
+	var src := FileAccess.get_file_as_string("res://src/procedural_audio.gd")
+	_check(not src.contains("_whistle_lfo"), "nessun LFO ciclico del sibilo")
+	_check(src.contains("_wind_gust_lp"), "raffiche aperiodiche da rumore passa-basso")
 	var quiet := {"airspeed": 0.0, "wind_speed_ms": 70.0, "turbulence": 0.0, "thrust": 0.0, "density_factor": 1.1, "docked": true, "alarm": false}
-	var windy := {"airspeed": 70.0, "wind_speed_ms": 100.0, "turbulence": 1.5, "thrust": 0.0, "density_factor": 0.5, "docked": false, "alarm": false}
+	var cases := {"quiet": quiet}
+	for sp: float in [5.0, 25.0, 70.0]:
+		cases["air%d" % int(sp)] = {"airspeed": sp, "wind_speed_ms": 80.0, "turbulence": 1.5, "thrust": 0.0, "density_factor": 0.5, "docked": false, "alarm": false}
 	var res := {}
-	for key in ["quiet", "windy"]:
+	for key: String in cases:
 		var a: Node = A.new()
 		a.set("master_volume", 0.35)
 		var b := PackedFloat32Array()
 		for k in range(4):
-			b = a.call("synthesize_buffer", 8192, quiet if key == "quiet" else windy)
+			b = a.call("synthesize_buffer", 8192, cases[key])
 		_check(_buffer_valid(b), "campioni vento validi (%s)" % key)
 		var d := 0.0
 		for i in range(1, b.size()):
@@ -3942,12 +3951,16 @@ func _test_audio_helmet_wind() -> void:
 		var r := A.rms(b)
 		res[key] = Vector2(r, sqrt(d / float(b.size() - 1)) / maxf(r, 0.000001))
 		a.free()
-	var w: Vector2 = res["windy"]
+	var w: Vector2 = res["air70"]
 	var q: Vector2 = res["quiet"]
+	var slow: Vector2 = res["air5"]
+	var mid: Vector2 = res["air25"]
 	_check(w.x > q.x * 2.0, "vento udibile in volo veloce (%.4f vs %.4f)" % [w.x, q.x])
 	_check(w.x < 0.14, "vento contenuto (rms %.4f < 0.14)" % w.x)
-	# Risonatori acuti: molta energia nelle variazioni rapide (il vecchio passa-basso dava < 0.16).
-	_check(w.y > 0.35, "vento con sibilo risonante nei toni alti (rapporto %.3f)" % w.y)
+	_check(w.y > 0.35, "sibilo risonante ad alta velocita' (rapporto %.3f)" % w.y)
+	_check(slow.y < 0.16, "da fermi niente fischio nonostante il vento zonale (rapporto %.3f)" % slow.y)
+	_check(w.x > mid.x * 1.8, "il sibilo cresce con la velocita' (%.4f vs %.4f)" % [w.x, mid.x])
+	_check(mid.y > slow.y and w.y > mid.y, "il tono si schiarisce con la velocita'")
 
 
 func _test_calm_band_factor() -> void:

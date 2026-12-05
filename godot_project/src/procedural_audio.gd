@@ -12,13 +12,14 @@ const BUFFER_LENGTH_S: float = 0.12
 
 ## Micro-turbina: white noise filtrato da passa-banda ZDF. Flusso d'aria dell'ugello (Q basso)
 ## + sibilo del compressore ad alta risonanza (Q alto) con seconda armonica, piu' un filo di tono.
-const ENGINE_FREQ_MIN: float = 880.0
-const ENGINE_FREQ_MAX: float = 2900.0
-const ENGINE_JET_FREQ_MIN: float = 620.0
-const ENGINE_JET_FREQ_MAX: float = 1750.0
-const ENGINE_JET_Q: float = 1.6
-const ENGINE_WHINE_Q: float = 15.0
-const ENGINE_WHINE2_Q: float = 11.0
+const ENGINE_FREQ_MIN: float = 420.0
+const ENGINE_FREQ_MAX: float = 1200.0
+const ENGINE_JET_FREQ_MIN: float = 240.0
+const ENGINE_JET_FREQ_MAX: float = 720.0
+const ENGINE_JET_Q: float = 1.2
+const ENGINE_WHINE_Q: float = 7.5
+const ENGINE_WHINE2_Q: float = 6.0
+const ENGINE_WHINE2_MAX_HZ: float = 1950.0
 const ENGINE_MAX_AMP: float = 0.16
 ## Velocita' di inseguimento della spinta (1/s): attacco e rilascio morbidi.
 const ENGINE_SMOOTH_RATE: float = 6.5
@@ -56,18 +57,19 @@ const IMPACT_FREQ_START_HZ: float = 90.0
 const IMPACT_FREQ_END_HZ: float = 42.0
 const IMPACT_NOISE_CUTOFF_HZ: float = 300.0
 
-## Vento filtrato dal casco: corpo grave ovattato + due sibili acuti ad altissima risonanza,
-## modulati da raffiche lente (frequenza centrale e ampiezza) con vento, velocita' e turbolenza.
-const WIND_BODY_GAIN: float = 0.28
+## Vento filtrato dal casco: corpo grave ovattato + due sibili risonanti legati alla velocita'
+## (airspeed), con raffiche aperiodiche (rumore passa-basso lento, nessun LFO ciclico da sirena).
+const WIND_BODY_GAIN: float = 0.34
 const WIND_CUTOFF_MIN_HZ: float = 110.0
 const WIND_CUTOFF_MAX_HZ: float = 340.0
-const WIND_WHISTLE1_MIN_HZ: float = 1350.0
-const WIND_WHISTLE1_MAX_HZ: float = 3100.0
-const WIND_WHISTLE1_Q: float = 18.0
-const WIND_WHISTLE2_MIN_HZ: float = 2350.0
-const WIND_WHISTLE2_MAX_HZ: float = 4500.0
-const WIND_WHISTLE2_Q: float = 24.0
-const WIND_WHISTLE_GAIN: float = 0.48
+const WIND_WHISTLE_SPEED_REF_MS: float = 65.0
+const WIND_WHISTLE1_MIN_HZ: float = 1100.0
+const WIND_WHISTLE1_MAX_HZ: float = 2400.0
+const WIND_WHISTLE1_Q: float = 7.5
+const WIND_WHISTLE2_MIN_HZ: float = 1850.0
+const WIND_WHISTLE2_MAX_HZ: float = 3600.0
+const WIND_WHISTLE2_Q: float = 10.0
+const WIND_WHISTLE_GAIN: float = 0.36
 
 var enabled: bool = true
 var master_volume: float = 0.35
@@ -94,8 +96,7 @@ var _engine_smooth: float = 0.0
 ## Stati dei filtri SVF ZDF: x = ic1eq, y = ic2eq (nessuna allocazione per campione).
 var _wind_wh1_svf: Vector2 = Vector2.ZERO
 var _wind_wh2_svf: Vector2 = Vector2.ZERO
-var _whistle_lfo1: float = 0.0
-var _whistle_lfo2: float = 0.0
+var _wind_gust_lp: float = 0.0
 var _engine_jet_svf: Vector2 = Vector2.ZERO
 var _engine_wh1_svf: Vector2 = Vector2.ZERO
 var _engine_wh2_svf: Vector2 = Vector2.ZERO
@@ -290,8 +291,11 @@ func synthesize_buffer(frame_count: int, synth_state: Dictionary, mix_rate: floa
 		wind_amt *= 0.25
 	var wind_cutoff := lerpf(WIND_CUTOFF_MIN_HZ, WIND_CUTOFF_MAX_HZ, wind_amt)
 	var wind_alpha := clampf(TAU * wind_cutoff * dt, 0.0, 1.0)
+	# Sibilo legato alla velocita' propria: quasi assente da fermi, anche con vento zonale forte.
+	var speed_norm := 0.0 if docked else clampf(airspeed / WIND_WHISTLE_SPEED_REF_MS, 0.0, 1.0)
 	var gust_rate := clampf(turbulence, 0.0, 3.0)
-	var whistle_gain := WIND_WHISTLE_GAIN * pow(wind_amt, 1.15)
+	var gust_alpha := clampf(TAU * (0.9 + 0.6 * gust_rate) * dt, 0.0, 1.0)
+	var whistle_amt := pow(speed_norm, 1.35) * minf(1.0, 0.85 + 0.15 * gust_rate)
 
 	# Turbina elettrica: la spinta viene inseguita dolcemente (niente scatti on/off).
 	var engine_target := thrust if not docked else 0.0
@@ -310,20 +314,17 @@ func synthesize_buffer(frame_count: int, synth_state: Dictionary, mix_rate: floa
 
 		_wind_lp += wind_alpha * (noise - _wind_lp)
 		_wind_lp2 += wind_alpha * (_wind_lp - _wind_lp2)
+		_wind_gust_lp += gust_alpha * (noise - _wind_gust_lp)
 		sample += _wind_lp2 * wind_amt * WIND_BODY_GAIN
-		if whistle_gain > 0.0001:
-			# Due sibili risonanti: la frequenza centrale ondeggia con le raffiche.
-			_whistle_lfo1 = fposmod(_whistle_lfo1 + (0.37 + 0.18 * gust_rate) * dt, 1.0)
-			_whistle_lfo2 = fposmod(_whistle_lfo2 + (0.23 + 0.11 * gust_rate) * dt, 1.0)
-			var lfo1 := sin(TAU * _whistle_lfo1)
-			var gust := 0.5 + 0.5 * lfo1
-			var wf1 := lerpf(WIND_WHISTLE1_MIN_HZ, WIND_WHISTLE1_MAX_HZ, wind_amt) * (0.90 + 0.13 * lfo1)
-			var wf2 := lerpf(WIND_WHISTLE2_MIN_HZ, WIND_WHISTLE2_MAX_HZ, wind_amt) * (0.91 + 0.11 * sin(TAU * _whistle_lfo2))
-			var c1 := svf_bp_coeffs(wf1, WIND_WHISTLE1_Q, rate)
-			var c2 := svf_bp_coeffs(wf2, WIND_WHISTLE2_Q, rate)
-			var bp1 := _svf_step(noise, c1, 1)
-			var bp2 := _svf_step(noise, c2, 2)
-			sample += (bp1 * (0.45 + 0.55 * gust) + bp2 * (0.35 + 0.65 * (1.0 - gust)) * 0.75) * whistle_gain
+		if whistle_amt > 0.0001:
+			# Raffiche aperiodiche: il rumore lento sposta un poco i risonatori (niente sirena).
+			var g_mod := clampf(_wind_gust_lp * 18.0, -1.0, 1.0)
+			var wf1 := lerpf(WIND_WHISTLE1_MIN_HZ, WIND_WHISTLE1_MAX_HZ, speed_norm) * (1.0 + 0.05 * g_mod)
+			var wf2 := lerpf(WIND_WHISTLE2_MIN_HZ, WIND_WHISTLE2_MAX_HZ, speed_norm) * (1.0 - 0.04 * g_mod)
+			var bp1 := _svf_step(noise, svf_bp_coeffs(wf1, WIND_WHISTLE1_Q, rate), 1)
+			var bp2 := _svf_step(noise, svf_bp_coeffs(wf2, WIND_WHISTLE2_Q, rate), 2)
+			var wgain := WIND_WHISTLE_GAIN * whistle_amt * (0.85 + 0.25 * maxf(0.0, g_mod))
+			sample += (bp1 * 0.65 + bp2 * 0.45) * wgain
 
 		_engine_smooth += (engine_target - _engine_smooth) * engine_alpha
 		if _engine_smooth > 0.001:
@@ -332,9 +333,9 @@ func synthesize_buffer(frame_count: int, synth_state: Dictionary, mix_rate: floa
 			var jfreq := lerpf(ENGINE_JET_FREQ_MIN, ENGINE_JET_FREQ_MAX, load)
 			var jet := _svf_step(noise, svf_bp_coeffs(jfreq, ENGINE_JET_Q, rate), 3)
 			var wh1 := _svf_step(noise, svf_bp_coeffs(freq, ENGINE_WHINE_Q, rate), 4)
-			var wh2 := _svf_step(noise, svf_bp_coeffs(minf(freq * 1.9, rate * SVF_MAX_FC_RATIO), ENGINE_WHINE2_Q, rate), 5)
+			var wh2 := _svf_step(noise, svf_bp_coeffs(minf(freq * 1.6, minf(ENGINE_WHINE2_MAX_HZ, rate * SVF_MAX_FC_RATIO)), ENGINE_WHINE2_Q, rate), 5)
 			_engine_phase = fposmod(_engine_phase + freq * dt, 1.0)
-			var timbre := jet * 0.55 + wh1 * 1.55 + wh2 * 0.85 + sin(TAU * _engine_phase) * 0.10
+			var timbre := jet * 0.95 + wh1 * 0.90 + wh2 * 0.25 + sin(TAU * _engine_phase) * 0.06
 			sample += timbre * ENGINE_MAX_AMP * _engine_smooth * density_k
 
 		if alarm:
