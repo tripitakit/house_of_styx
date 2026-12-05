@@ -1254,7 +1254,7 @@ def test_extra_wind_zero_is_baseline(data, atmo_c, phys_c):
         r1 = physics_step(phys_c, (3.0, -1.0, -30.0), 10.0, a.sample(alt), 0.7, False, 0.05, (0.0, 0.0, 0.0))
         assert r0["velocity"] == r1["velocity"]
     sig = re.search(r"func compute_step\((.*?)\)\s*->", read("src/flight_physics.gd"), re.S).group(1)
-    assert re.search(r"extra_wind: Vector3 = Vector3\.ZERO\s*$", sig.strip()), "extra_wind deve essere l'ultimo parametro opzionale"
+    assert re.search(r"extra_wind: Vector3 = Vector3\.ZERO,\s*wing_integrity_ratio: float = 1\.0\s*$", sig.strip()), "extra_wind e wing_integrity_ratio opzionali in coda"
 
 
 def test_extra_wind_updraft_downdraft(data, atmo_c, phys_c):
@@ -1370,7 +1370,7 @@ def test_player_weather_integration():
     text = read("src/player_controller.gd")
     assert "signal lightning_struck(intensity: float, distance_m: float)" in text
     assert re.search(r"func setup\(model: AtmosphereModelScript, weather_system: WeatherSystemScript = null\) -> void", text)
-    assert "physics.compute_step(velocity, global_transform.basis, last_atmo, thrust_ratio, balloon_active, delta, extra_wind)" in text
+    assert "physics.compute_step(velocity, global_transform.basis, last_atmo, thrust_ratio, balloon_active, delta, extra_wind, suit.wing_health_ratio())" in text
     for key in ("updraft_ms", "swirl_ms", "storm_intensity", "in_storm", "in_vortex", "flash_intensity"):
         assert '"%s":' % key in text
 
@@ -2003,8 +2003,8 @@ def test_ecosystem_source_contract():
     assert '"wind_speed_ms": wind' in text and '"wind_vx": wind_drift_vx(kind, wind)' in text
     assert 'data.get("layers", [])' in func_body(text, "load_from_dict")
     assert "DEFAULT_ECOSYSTEM" in text and "randf" not in text and "randi" not in text
-    assert re.search(r'const PROFILE_WILD_FLOATER: Dictionary = \{"energy": 0\.0, "oxygen": 0\.6, "balloon_gas": 0\.45, "cooling": 0\.5, "acid_repair": 0\.0\}', text)
-    assert re.search(r'const PROFILE_TRAWLER: Dictionary = \{"energy": 0\.65, "oxygen": 0\.85, "balloon_gas": 0\.85, "cooling": 0\.8, "acid_repair": 0\.6\}', text)
+    assert re.search(r'const PROFILE_WILD_FLOATER: Dictionary = \{"energy": 0\.0, "oxygen": 0\.6, "balloon_gas": 0\.45, "cooling": 0\.5, "acid_repair": 0\.0, "wing_repair": 0\.0\}', text)
+    assert re.search(r'const PROFILE_TRAWLER: Dictionary = \{"energy": 0\.65, "oxygen": 0\.85, "balloon_gas": 0\.85, "cooling": 0\.8, "acid_repair": 0\.6, "wing_repair": 0\.0\}', text)
 
 
 def test_ecosystem_drift_continuous_and_cohesive(data, eco_c):
@@ -2068,8 +2068,8 @@ def test_crown_geometry(data, eco_c):
 
 
 @pytest.mark.parametrize("kind,expect", [
-    ("wild_floater", {"energy": 0.0, "oxygen": 0.6, "balloon_gas": 0.45, "cooling": 0.5, "acid_repair": 0.0}),
-    ("trawler", {"energy": 0.65, "oxygen": 0.85, "balloon_gas": 0.85, "cooling": 0.8, "acid_repair": 0.6}),
+    ("wild_floater", {"energy": 0.0, "oxygen": 0.6, "balloon_gas": 0.45, "cooling": 0.5, "acid_repair": 0.0, "wing_repair": 0.0}),
+    ("trawler", {"energy": 0.65, "oxygen": 0.85, "balloon_gas": 0.85, "cooling": 0.8, "acid_repair": 0.6, "wing_repair": 0.0}),
 ])
 def test_refuel_profiles_on_suit(suit_c, kind, expect):
     base, prof = Suit(suit_c), Suit(suit_c)
@@ -2375,7 +2375,7 @@ def test_suit_apply_impact_replica():
     s4 = fresh()
     assert not apply_impact(c, s4, 40.0 * 0.65)["lethal"], "membrana: 40 m/s di chiusura non letali"
     text = read("src/suit_systems.gd")
-    assert "func apply_impact(effective_speed_ms: float) -> Dictionary" in text
+    assert "func apply_impact(effective_speed_ms: float, wing_hit: bool = false) -> Dictionary" in text
     assert '"IMPACT"' in func_body(text, "status_name")
     assert "Status.IMPACT" in func_body(text, "kill")
 
@@ -2407,7 +2407,7 @@ def test_player_collision_flow_source():
     for k in ("get_slide_collision_count()", "compute_collision_rebound(pre_slide_vel, obstacle_vel, col.get_normal(), bio)",
               "_impact_cooldown > 0.0 or eff < CONTACT_FEEDBACK_SPEED_MS", "eff < SuitSystemsScript.IMPACT_SAFE_SPEED_MS",
               "_impact_cooldown = IMPACT_COOLDOWN_S * CONTACT_COOLDOWN_RATIO",
-              "collided.emit(eff, CONTACT_FEEDBACK_SEVERITY, obstacle)", "suit.apply_impact(eff)",
+              "collided.emit(eff, CONTACT_FEEDBACK_SEVERITY, obstacle)", "suit.apply_impact(eff, best_wing_hit)",
               "_impact_cooldown = IMPACT_COOLDOWN_S", "collided.emit(", "hud_message.emit("):
         assert k in res, k
     assert "_impact_cooldown = LAUNCH_IMPACT_COOLDOWN_S" in func_body(text, "launch")
@@ -3968,3 +3968,125 @@ def test_hud_camera_mode_wiring():
     cb = func_body(hud, "_on_camera_mode_changed")
     assert "visor_overlay.set_first_person_mode(mode == 1)" in cb
     assert "SPACE/F dock/take off  V view  R respawn" in hud
+
+
+# --- Iterazione: acido -50%, danni alle ali e riparazione solo sugli habitat ---
+
+def test_acid_wear_halved(suit_c):
+    assert suit_c["ACID_WEAR_RATE"] == 0.25
+    # 100 s con acido pieno: 25% (meta' del vecchio 0.5 %/s).
+    assert 100.0 * 1.0 * suit_c["ACID_WEAR_RATE"] == pytest.approx(25.0)
+    assert 100.0 / suit_c["ACID_WEAR_RATE"] == pytest.approx(400.0)
+
+
+def test_wing_constants(suit_c):
+    assert (suit_c["WING_DAMAGE_MIN"], suit_c["WING_DAMAGE_MAX"]) == (12.0, 70.0)
+    assert suit_c["WING_HIT_MULTIPLIER"] == 1.35 and suit_c["WING_REPAIR_RATE"] == 30.0
+    p = gd_constants("src/player_controller.gd")
+    assert p["BROKEN_WING_CONTROL_SCALE"] == 0.35
+    assert (p["WING_DAMAGE_PRIMARIES_PCT"], p["WING_DAMAGE_OUTER_PCT"]) == (75.0, 40.0)
+    assert gd_constants("src/flight_physics.gd")["BROKEN_WING_SIDE_DRAG_FACTOR"] == 0.25
+
+
+def wing_impact(c, wing, speed, wing_hit=False):
+    if speed != speed or speed < c["IMPACT_SAFE_SPEED_MS"]:
+        return wing, 0.0
+    if speed >= c["IMPACT_LETHAL_SPEED_MS"]:
+        return 0.0, wing
+    sev = min(max((speed - c["IMPACT_SAFE_SPEED_MS"]) / (c["IMPACT_LETHAL_SPEED_MS"] - c["IMPACT_SAFE_SPEED_MS"]), 0.0), 1.0)
+    loss = (c["WING_DAMAGE_MIN"] + (c["WING_DAMAGE_MAX"] - c["WING_DAMAGE_MIN"]) * sev) * (c["WING_HIT_MULTIPLIER"] if wing_hit else 1.0)
+    new = max(wing - loss, 0.0)
+    return new, wing - new
+
+
+@pytest.mark.parametrize("speed,hit,expect", [(5.9, False, 0.0), (6.0, False, 12.0), (22.0, False, 41.0),
+                                              (22.0, True, 41.0 * 1.35), (38.0, False, 100.0), (float("nan"), False, 0.0)])
+def test_wing_impact_replica(suit_c, speed, hit, expect):
+    _, dmg = wing_impact(suit_c, 100.0, speed, hit)
+    assert dmg == pytest.approx(expect)
+
+
+def test_wing_impact_repeated_breaks(suit_c):
+    w, n = 100.0, 0
+    while w > 0.0:
+        w, _ = wing_impact(suit_c, w, 20.0, True)
+        n += 1
+    assert w == 0.0 and n <= 4
+
+
+def test_suit_wing_source():
+    text = read("src/suit_systems.gd")
+    assert re.search(r"(?m)^var wing_integrity: float = 100\.0", text)
+    assert "wing_integrity = RESOURCE_MAX" in func_body(text, "reset")
+    assert "return wing_integrity <= 0.0" in func_body(text, "is_wings_broken")
+    assert "clampf(wing_integrity / RESOURCE_MAX, 0.0, 1.0)" in func_body(text, "wing_health_ratio")
+    ref = func_body(text, "refuel")
+    assert 'wing_integrity + WING_REPAIR_RATE * k * _profile_rate(profile, "wing_repair")' in ref
+    imp = func_body(text, "apply_impact")
+    assert "lerpf(WING_DAMAGE_MIN, WING_DAMAGE_MAX, sev) * (WING_HIT_MULTIPLIER if wing_hit else 1.0)" in imp
+    assert '"wings_broken": true' in imp and "wing_integrity = 0.0" in imp
+
+
+def test_habitat_profile_repairs_wings():
+    text = read("src/ecosystem_model.gd")
+    assert re.search(r'const PROFILE_HABITAT: Dictionary = \{[^\n]*"wing_repair": 1\.0\}', text)
+    assert re.search(r'const PROFILE_TRAWLER: Dictionary = \{[^\n]*"wing_repair": 0\.0\}', text)
+    assert re.search(r'const PROFILE_WILD_FLOATER: Dictionary = \{[^\n]*"wing_repair": 0\.0\}', text)
+
+
+@pytest.mark.parametrize("kind,rate,start,dt,end", [("habitat", 1.0, 10.0, 1.0, 40.0), ("habitat", 1.0, 0.0, 5.0, 100.0),
+                                                    ("trawler", 0.0, 20.0, 3.0, 20.0), ("wild_floater", 0.0, 20.0, 3.0, 20.0)])
+def test_wing_repair_replica(suit_c, kind, rate, start, dt, end):
+    w = min(max(start + suit_c["WING_REPAIR_RATE"] * dt * rate, 0.0), 100.0)
+    assert w == pytest.approx(end)
+
+
+def wing_lift_scale(r):
+    if r != r or r in (float("inf"), float("-inf")):
+        return 1.0
+    return min(max(r, 0.0), 1.0)
+
+
+@pytest.mark.parametrize("r,k", [(1.0, 1.0), (0.5, 0.5), (0.0, 0.0), (-2.0, 0.0), (3.0, 1.0), (float("nan"), 1.0), (float("inf"), 1.0)])
+def test_wing_lift_scale_replica(r, k):
+    assert wing_lift_scale(r) == k
+
+
+def test_flight_physics_wing_source():
+    text = read("src/flight_physics.gd")
+    body = func_body(text, "compute_step")
+    assert "var wing_k := wing_lift_scale(wing_integrity_ratio)" in body
+    assert "lift *= wing_k" in body and "side_drag *= lerpf(BROKEN_WING_SIDE_DRAG_FACTOR, 1.0, wing_k)" in body
+    assert "(not stalled) and wing_k > 0.0" in body and '"wing_lift_scale": wing_k' in body
+
+
+def test_player_wing_damage_source():
+    text = read("src/player_controller.gd")
+    assert "or suit.is_wings_broken()" in func_body(text, "_sync_wing_collider")
+    fly = func_body(text, "_process_flying")
+    assert "BROKEN_WING_CONTROL_SCALE if suit.is_wings_broken() else 1.0" in fly
+    assert "auto_level_rate * ctrl_scale" in fly
+    col = func_body(text, "_resolve_collisions")
+    assert "col.get_local_shape() == _wing_collider" in col
+    assert col.index("suit.apply_impact(eff, best_wing_hit)") < col.index("_sync_wing_collider()")
+    assert "WINGS BROKEN" in col
+    vis = func_body(text, "_update_wing_damage_visuals")
+    for part in ('"WingSegment_0"', '"WingSegment_1"', '"WingSegment_2"', '"Primaries"', "WING_DAMAGE_OUTER_PCT", "WING_DAMAGE_PRIMARIES_PCT"):
+        assert part in vis, part
+    assert "_update_wing_damage_visuals()" in func_body(text, "_update_visuals")
+    assert "_update_wing_damage_visuals()" in func_body(text, "respawn")
+    tele = func_body(text, "_emit_telemetry")
+    assert '"wing_integrity": suit.wing_integrity' in tele and '"wings_broken": suit.is_wings_broken()' in tele
+    assert "wings not repaired here, dock at a habitat" in func_body(text, "dock_at")
+
+
+def test_wing_ui_source():
+    fx = func_body(read("src/flight_effects.gd"), "update_effects")
+    assert 'bool(data.get("wings_broken", false))' in fx and "last_trail_intensity = 0.0" in fx
+    hud = func_body(read("src/hud_controller.gd"), "_update_alarms")
+    assert "WINGS BROKEN - deploy balloon [B] & dock at habitat" in hud
+    assert "WING DAMAGE (%.0f%%) - repair at habitat" in hud and "repair only at a habitat" in hud
+    dash = read("src/cockpit_dashboard.gd")
+    assert re.search(r"(?m)^var wing_integrity: float = 100\.0", dash)
+    assert '"WINGS %.0f%%"' in func_body(dash, "_draw_gauges")
+    assert "FLIGHT_ROW2_Y + 20.0" in func_body(dash, "_draw_gauges")

@@ -56,7 +56,12 @@ const BALLOON_MIN_O2: float = 16.0
 const BALLOON_MIN_GAS: float = 5.0
 
 # --- Acido e rifornimento ---------------------------------------------------
-const ACID_WEAR_RATE: float = 0.5
+const ACID_WEAR_RATE: float = 0.25
+## Danni alle ali negli urti (punti di integrita' su 100) e riparazione sugli habitat (%/s).
+const WING_DAMAGE_MIN: float = 12.0
+const WING_DAMAGE_MAX: float = 70.0
+const WING_HIT_MULTIPLIER: float = 1.35
+const WING_REPAIR_RATE: float = 30.0
 const REFUEL_RATE: float = 35.0
 const RECOVERY_RATE: float = 50.0
 
@@ -65,6 +70,8 @@ var oxygen: float = 100.0
 var balloon_gas: float = 100.0
 var suit_heat: float = 0.0
 var acid_wear: float = 0.0
+## Integrita' delle ali [0, 100]: a 0 le ali sono spezzate (niente portanza).
+var wing_integrity: float = 100.0
 var status: int = Status.ALIVE
 ## Ossigeno in prestito al pallone (0 = pallone chiuso); torna alle bombole con retract_balloon().
 var balloon_stored_o2: float = 0.0
@@ -80,6 +87,7 @@ func reset() -> void:
 	balloon_gas = RESOURCE_MAX
 	suit_heat = 0.0
 	acid_wear = 0.0
+	wing_integrity = RESOURCE_MAX
 	status = Status.ALIVE
 	balloon_stored_o2 = 0.0
 	last_heat_in = 0.0
@@ -153,6 +161,17 @@ func refuel(dt: float, rate_multiplier: float = 1.0, profile: Dictionary = {}) -
 	balloon_gas = clampf(balloon_gas + REFUEL_RATE * k * _profile_rate(profile, "balloon_gas"), 0.0, RESOURCE_MAX)
 	suit_heat = clampf(suit_heat - RECOVERY_RATE * k * _profile_rate(profile, "cooling"), 0.0, RESOURCE_MAX)
 	acid_wear = clampf(acid_wear - RECOVERY_RATE * k * _profile_rate(profile, "acid_repair"), 0.0, RESOURCE_MAX)
+	wing_integrity = clampf(wing_integrity + WING_REPAIR_RATE * k * _profile_rate(profile, "wing_repair"), 0.0, RESOURCE_MAX)
+
+
+func is_wings_broken() -> bool:
+	return wing_integrity <= 0.0
+
+
+func wing_health_ratio() -> float:
+	if is_nan(wing_integrity) or is_inf(wing_integrity):
+		return 0.0
+	return clampf(wing_integrity / RESOURCE_MAX, 0.0, 1.0)
 
 
 ## Moltiplicatore di una risorsa: >= 0; valori non numerici o non finiti -> 0 (nessun rifornimento).
@@ -217,23 +236,29 @@ func kill(cause: int) -> void:
 
 ## Urto contro una struttura: sotto 6 m/s nessun danno; tra 6 e 38 m/s usura della tuta e
 ## perdite d'urto di O2 ed energia proporzionali; da 38 m/s cedimento strutturale (IMPACT).
-func apply_impact(effective_speed_ms: float) -> Dictionary:
-	var none := {"damaged": false, "severity": 0.0, "lethal": false}
+func apply_impact(effective_speed_ms: float, wing_hit: bool = false) -> Dictionary:
+	var none := {"damaged": false, "severity": 0.0, "lethal": false, "wing_damage": 0.0, "wings_broken": is_wings_broken()}
 	if status != Status.ALIVE or is_nan(effective_speed_ms) or effective_speed_ms < IMPACT_SAFE_SPEED_MS:
 		return none
 	if effective_speed_ms >= IMPACT_LETHAL_SPEED_MS:
+		var lost := wing_integrity
 		acid_wear = RESOURCE_MAX
+		wing_integrity = 0.0
 		status = Status.IMPACT
-		return {"damaged": true, "severity": 1.0, "lethal": true}
+		return {"damaged": true, "severity": 1.0, "lethal": true, "wing_damage": lost, "wings_broken": true}
 	var sev := clampf((effective_speed_ms - IMPACT_SAFE_SPEED_MS) / (IMPACT_LETHAL_SPEED_MS - IMPACT_SAFE_SPEED_MS), 0.0, 1.0)
 	acid_wear = minf(acid_wear + lerpf(IMPACT_WEAR_MIN, IMPACT_WEAR_MAX, sev), RESOURCE_MAX)
 	oxygen = maxf(oxygen - lerpf(IMPACT_O2_LOSS_MIN, IMPACT_O2_LOSS_MAX, sev), 0.0)
 	energy = maxf(energy - lerpf(IMPACT_ENERGY_LOSS_MIN, IMPACT_ENERGY_LOSS_MAX, sev), 0.0)
+	var before := wing_integrity
+	var wing_loss := lerpf(WING_DAMAGE_MIN, WING_DAMAGE_MAX, sev) * (WING_HIT_MULTIPLIER if wing_hit else 1.0)
+	wing_integrity = maxf(wing_integrity - wing_loss, 0.0)
+	var wing_damage := before - wing_integrity
 	if oxygen <= 0.0:
 		status = Status.HYPOXIA
 	elif acid_wear >= RESOURCE_MAX and sev >= 0.65:
 		status = Status.IMPACT
-	return {"damaged": true, "severity": sev, "lethal": status != Status.ALIVE}
+	return {"damaged": true, "severity": sev, "lethal": status != Status.ALIVE, "wing_damage": wing_damage, "wings_broken": is_wings_broken()}
 
 
 func cooling_efficiency() -> float:

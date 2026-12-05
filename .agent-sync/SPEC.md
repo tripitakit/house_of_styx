@@ -1,34 +1,34 @@
-# SPEC: Nuovo POV in Prima Persona del Volo con Riflessi sul Visore dell'Elmetto
+# SPEC: Usura Acido -50%, Danni alle Ali fino a Rottura Totale e Riparazione solo su Habitat
 
 ## Obiettivo
-Implementare una visuale completa in **prima persona (`FIRST_PERSON`)** attivabile/disattivabile durante gioco e volo con **`V`** (azione `toggle_camera`, predefinito in `THIRD_PERSON`), completa di:
+Realizzare i tre bilanciamenti e sistemi richiesti dall'utente:
 
-1. **Camera in Prima Persona (`ChaseCamera` + `PlayerController`):**
-   - Modalita' `CameraMode.THIRD_PERSON` (`0`, default) e `CameraMode.FIRST_PERSON` (`1`), commutabili con **`V`** (`toggle_camera`).
-   - In `FIRST_PERSON`, la camera si ancora al punto di vista del casco (`PlayerController.get_first_person_transform()`), ruotando solidalmente con l'assetto 3D reale del pilota (beccheggio completo fino a `±90°` senza blocchi da `Vector3.UP`, rollio completo durante le virate), piu' micro-scossa angolare proporzionale a turbolenza e urti (`_shake_strength + _impact_shake`), e FOV dinamico piu' ampio (`first_person_base_fov = 76.0`, `first_person_max_fov = 98.0`).
-   - Passando in `FIRST_PERSON`, il nodo `_helmet_root` (`Helmet`) viene nascosto (`visible = false` tramite `PlayerController.set_first_person_view(true)`) per evitare ogni occlusione del guscio opaco davanti alla camera, lasciando collare/spallacci dietro al piano `near = 0.2`. Tornando in `THIRD_PERSON`, `_helmet_root` torna visibile e la camera effettua lo snap dietro al pilota.
-   - Funziona in modo continuo in tutti gli stati (`DOCKED`/in piedi, `LAUNCHING`, `FLYING` e `LANDING`) perche' `Helmet` contro-ruota automaticamente con `PilotAnimator`.
-2. **Riflessi e cornice ottica sul visore dell'elmetto (`VisorOverlay` + `visor_effects.gdshader`):**
-   - Estendere `shaders/visor_effects.gdshader` (100% procedurale, senza `sampler2D`/`texture`) e `VisorOverlay` con il livello del **visore dell'elmetto in 1a persona** (`helmet_visor = 1.0` solo quando attivo `FIRST_PERSON`, `0.0` in 3a persona cosi' l'estetica e i test in 3a persona restano invariati):
-     - Sottile **cornice perimetrale del casco** in ferro/ottone brunito ai margini estremi (`r > 0.94`), lasciando il centro dello schermo completamente nitido e sgombro per il volo.
-     - **Velo Fresnel di vetro curvo** ai bordi.
-     - **Riflessi speculari dinamici** (archi di luce solare dorata/avorio nella calotta superiore e riflesso caldo diffuso inferiore delle nubi venusiane) che scorrono fluidamente sul vetro al variare di beccheggio, rollio (`helmet_pitch_rad`, `helmet_roll_rad`) e intensita' luminosa in quota (`sun_glint`), combinandosi con vignetta termica, acido, ipossia e lampi/urti esistenti.
-3. **Mappatura input e cablaggio HUD (`project.godot`, `main.gd`, `hud_controller.gd`):**
-   - Aggiungere l'azione `toggle_camera` sul tasto **`V`** (`KEY_V = 86`) in `project.godot` e in `Main.DEFAULT_INPUTS`.
-   - Collegare `chase_camera.mode_changed` in `HudController.setup()` a `visor_overlay.set_first_person_mode(...)` in modo automatico; aggiornare `HintLabel` includendo `V view` entro gli `884 px`.
+1. **Usura da acido piu' lenta del 50% (`SuitSystems`):**
+   - Dimezzare `ACID_WEAR_RATE` da `0.5` a **`0.25`** (`%/s` a `acid_intensity = 1.0`, quindi `400 s` invece di `200 s` per arrivare al 100%).
+2. **Danni progressivi alle ali dopo le collisioni fino a rottura totale (`SuitSystems`, `FlightPhysics`, `PlayerController`, `FlightEffects`, `HudController`, `CockpitDashboard`):**
+   - Introdurre `wing_integrity` (`0.0..100.0`, inizializzato e resettato a `100.0`) su `SuitSystems`.
+   - Ogni collisione non lieve (`effective_speed_ms >= IMPACT_SAFE_SPEED_MS = 6.0`) riduce `wing_integrity` in proporzione alla severita' dell'urto (`WING_DAMAGE_MIN = 12.0` .. `WING_DAMAGE_MAX = 70.0`), con moltiplicatore `WING_HIT_MULTIPLIER = 1.35` quando l'urto avviene sul `WingCollider` (rilevato tramite `col.get_local_shape() == _wing_collider`); un impatto letale (`>= 38.0 m/s`) porta `wing_integrity = 0.0`.
+   - **Effetto aerodinamico:** quando le ali si danneggiano, la portanza e lo smorzamento laterale calano proporzionalmente (`wing_lift_scale(wing_integrity_ratio)`); a **rottura totale (`wing_integrity <= 0.0`)** le ali non producono piu' portanza (`lift_force = 0.0`), l'autorita' di rollio/beccheggio cala al `35%`, `_wing_collider` si disattiva (niente urti fantasma larghi `5.4 m`), le scie alari (`FlightEffects`) si spengono, ma il pilota puo' comunque salvarsi aprendo il pallone `[B]` e usando il motore.
+   - **Feedback visivo e HUD:** visualizzazione progressiva su entrambi i nodi ala (`WingLeft`/`WingRight` e relative sezioni/primarie): intatte `>= 75%`, remiganti perse `< 75%`, sezioni esterne/medie perse `< 40%`, ali completamente assenti (`visible = false`) a rottura totale `<= 0%`. Telemetria, allarmi HUD (`WING DAMAGE` / `WINGS BROKEN - deploy balloon [B] & dock at habitat`) e lettura compatta `WINGS %.0f%%` nel pannello strumenti `CockpitDashboard`.
+3. **Riparazione delle ali solo attraccando agli habitat (`EcosystemModel` + `SuitSystems`):**
+   - Aggiungere `"wing_repair"` ai profili di rifornimento:
+     - `PROFILE_HABITAT`: `"wing_repair": 1.0` (ripara a `WING_REPAIR_RATE = 30.0 %/s`).
+     - `PROFILE_TRAWLER`: `"wing_repair": 0.0` (nessuna riparazione ali sui trawler).
+     - `PROFILE_WILD_FLOATER`: `"wing_repair": 0.0` (nessuna riparazione ali sui wild floater).
+   - Quando le ali vengono riparate su un habitat, visuale, fisica di volo e `_wing_collider` tornano operativi al decollo (`launch()`).
 
 ---
 
 ## File coinvolti
 
 ### File applicativi
-- `godot_project/project.godot`
-- `godot_project/src/main.gd`
+- `godot_project/src/suit_systems.gd`
+- `godot_project/src/ecosystem_model.gd`
+- `godot_project/src/flight_physics.gd`
 - `godot_project/src/player_controller.gd`
-- `godot_project/src/chase_camera.gd`
-- `godot_project/src/visor_overlay.gd`
-- `godot_project/shaders/visor_effects.gdshader`
+- `godot_project/src/flight_effects.gd`
 - `godot_project/src/hud_controller.gd`
+- `godot_project/src/cockpit_dashboard.gd`
 
 ### File di test
 - `godot_project/tests/test_runner.gd`
@@ -38,141 +38,122 @@ Implementare una visuale completa in **prima persona (`FIRST_PERSON`)** attivabi
 
 ## Architettura & Interfacce
 
-### 1. Input `toggle_camera` (`godot_project/project.godot` + `godot_project/src/main.gd`)
-- Aggiungere in `project.godot` (sezione `[input]`) l'azione `toggle_camera` associata a `physical_keycode = 86` (`KEY_V`).
-- Aggiungere `"toggle_camera": [KEY_V]` in `Main.DEFAULT_INPUTS`.
-
-### 2. Ancora OCCHI e visibilita' casco (`godot_project/src/player_controller.gd`)
-Costante e stato su `PlayerController`:
+### 1. `SuitSystems` (`godot_project/src/suit_systems.gd`)
+Costanti aggiornate/nuove:
 ```gdscript
-const FIRST_PERSON_EYE_LOCAL: Vector3 = Vector3(0.0, 0.04, -0.22)
-var is_first_person_active: bool = false
+const ACID_WEAR_RATE: float = 0.25
+const WING_DAMAGE_MIN: float = 12.0
+const WING_DAMAGE_MAX: float = 70.0
+const WING_HIT_MULTIPLIER: float = 1.35
+const WING_REPAIR_RATE: float = 30.0
 ```
-Metodi pubblici su `PlayerController`:
+Campo e metodi:
 ```gdscript
-func get_first_person_transform() -> Transform3D:
-	if _helmet_root != null and is_instance_valid(_helmet_root):
-		var xform := _helmet_root.global_transform if _helmet_root.is_inside_tree() else _helmet_root.transform
-		var origin := xform * FIRST_PERSON_EYE_LOCAL
-		var basis := xform.basis.orthonormalized()
-		if origin.is_finite() and basis.is_finite():
-			return Transform3D(basis, origin)
-	return global_transform if is_inside_tree() else transform
-
-
-func set_first_person_view(enabled: bool) -> void:
-	is_first_person_active = enabled
-	if _helmet_root != null and is_instance_valid(_helmet_root):
-		_helmet_root.visible = not enabled
+var wing_integrity: float = 100.0
 ```
+- `reset()`: imposta `wing_integrity = RESOURCE_MAX`.
+- `is_wings_broken() -> bool`: `return wing_integrity <= 0.0`.
+- `wing_health_ratio() -> float`: `return clampf(wing_integrity / RESOURCE_MAX, 0.0, 1.0)`.
+- `refuel(dt, rate_multiplier = 1.0, profile = {})`: aggiunge `wing_integrity = clampf(wing_integrity + WING_REPAIR_RATE * k * _profile_rate(profile, "wing_repair"), 0.0, RESOURCE_MAX)`. (Con `{}` -> `_profile_rate` ritorna `1.0`, preservando la baseline habitat).
+- `apply_impact(effective_speed_ms: float, wing_hit: bool = false) -> Dictionary`:
+  - Sotto `IMPACT_SAFE_SPEED_MS` (`6.0 m/s`): invariato `{"damaged": false, "severity": 0.0, "lethal": false, "wing_damage": 0.0, "wings_broken": is_wings_broken()}`.
+  - Da `IMPACT_LETHAL_SPEED_MS` (`38.0 m/s`): `acid_wear = RESOURCE_MAX`, `wing_integrity = 0.0`, `status = Status.IMPACT`, ritorna anche `"wing_damage"` e `"wings_broken": true`.
+  - Tra `6.0` e `38.0 m/s`: calcola `sev`, danneggia `acid_wear`, `oxygen`, `energy` come prima **e** riduce `wing_integrity` di `lerpf(WING_DAMAGE_MIN, WING_DAMAGE_MAX, sev) * (WING_HIT_MULTIPLIER if wing_hit else 1.0)` (clamp a `0.0`). Ritorna `wing_damage` effettivo applicato e `wings_broken: is_wings_broken()`.
 
-### 3. `ChaseCamera` con commutazione POV (`godot_project/src/chase_camera.gd`)
-Aggiungere:
+### 2. `EcosystemModel` (`godot_project/src/ecosystem_model.gd`)
+Aggiornare i profili:
 ```gdscript
-enum CameraMode { THIRD_PERSON, FIRST_PERSON }
-signal mode_changed(new_mode: int)
-
-const FIRST_PERSON_SHAKE_ANGLE: float = 0.014
-
-@export var first_person_base_fov: float = 76.0
-@export var first_person_max_fov: float = 98.0
-
-var camera_mode: int = CameraMode.THIRD_PERSON
+const PROFILE_WILD_FLOATER: Dictionary = {"energy": 0.0, "oxygen": 0.6, "balloon_gas": 0.45, "cooling": 0.5, "acid_repair": 0.0, "wing_repair": 0.0}
+const PROFILE_TRAWLER: Dictionary = {"energy": 0.65, "oxygen": 0.85, "balloon_gas": 0.85, "cooling": 0.8, "acid_repair": 0.6, "wing_repair": 0.0}
+const PROFILE_HABITAT: Dictionary = {"energy": 1.0, "oxygen": 1.0, "balloon_gas": 1.0, "cooling": 1.0, "acid_repair": 1.0, "wing_repair": 1.0}
 ```
-Metodi pubblici:
+
+### 3. `FlightPhysics` (`godot_project/src/flight_physics.gd`)
+Aggiungere costante, helper puro e parametro opzionale (default `1.0` per compatibilita'):
 ```gdscript
-func is_first_person() -> bool:
-	return camera_mode == CameraMode.FIRST_PERSON
+const BROKEN_WING_SIDE_DRAG_FACTOR: float = 0.25
 
-func set_camera_mode(mode: int) -> void:
-	camera_mode = CameraMode.FIRST_PERSON if mode == CameraMode.FIRST_PERSON else CameraMode.THIRD_PERSON
-	if target != null and is_instance_valid(target) and target.has_method("set_first_person_view"):
-		target.call("set_first_person_view", is_first_person())
-	if target != null and is_instance_valid(target):
-		snap_to_target()
-	mode_changed.emit(camera_mode)
-
-func toggle_camera_mode() -> int:
-	set_camera_mode(CameraMode.FIRST_PERSON if camera_mode == CameraMode.THIRD_PERSON else CameraMode.THIRD_PERSON)
-	return camera_mode
+static func wing_lift_scale(wing_integrity_ratio: float) -> float:
+	if is_nan(wing_integrity_ratio) or is_inf(wing_integrity_ratio):
+		return 1.0
+	return clampf(wing_integrity_ratio, 0.0, 1.0)
 ```
-Input e aggiornamento:
-- `_unhandled_input(event)`: ignorare se in pausa (`is_inside_tree() and get_tree().paused`); se premuto non-echo `toggle_camera` (oppure `KEY_V` come fallback), chiamare `toggle_camera_mode()` e `if is_inside_tree(): get_viewport().set_input_as_handled()`.
-- In `set_target(node)`: applicare `node.call("set_first_person_view", is_first_person())` se presente, quindi `snap_to_target()`.
-- Helper puro statico per rotazione scossa in 1a persona:
-  `static func first_person_basis(eye_basis: Basis, shake_amp: float, sx: float, sy: float) -> Basis`
-  (compone `eye_basis.orthonormalized() * Basis(Vector3.UP, sx * shake_amp) * Basis(Vector3.RIGHT, sy * shake_amp)` ortonormalizzato, con protezione `not finite` -> fallback ortonormale).
-- In `snap_to_target()` e `_process(delta)`:
-  - Se `is_first_person()`:
-    - Leggere `fp = target.call("get_first_person_transform")` (o fallback `target.global_transform`).
-    - Posizione `global_position = fp.origin`.
-    - In `_process(delta)`: applicare micro-scossa rotazionale con `FIRST_PERSON_SHAKE_ANGLE * (_shake_strength + _impact_shake)`. In `snap_to_target()`: `global_transform.basis = fp.basis.orthonormalized()`.
-    - FOV target tra `first_person_base_fov` e `first_person_max_fov`.
-  - Se `THIRD_PERSON`: comportamento classico di inseguimento invariato (`base_fov..max_fov`).
-
-### 4. Visore dell'elmetto e riflessi (`visor_overlay.gd` + `visor_effects.gdshader`)
-In `visor_effects.gdshader` (mantenendo intatti i 4 uniform esistenti e `time_s`, senza `sampler2D`/`texture`):
-```glsl
-uniform float helmet_visor : hint_range(0.0, 1.0) = 0.0;
-uniform float helmet_pitch_rad = 0.0;
-uniform float helmet_roll_rad = 0.0;
-uniform float sun_glint : hint_range(0.0, 1.0) = 0.0;
+Aggiornare la firma di `compute_step`:
+```gdscript
+func compute_step(
+	velocity: Vector3,
+	basis: Basis,
+	atmo: Dictionary,
+	thrust_input: float,
+	balloon_active: bool,
+	dt: float,
+	extra_wind: Vector3 = Vector3.ZERO,
+	wing_integrity_ratio: float = 1.0
+) -> Dictionary
 ```
-Quando `helmet_visor > 0.001`:
-- Calcolare distanza ellittica perimetrale `r_visor = length(p * vec2(0.92, 1.05))`.
-- **Cornice perimetrale del casco + guarnizione/ottone:** solo sul bordo esterno (`smoothstep(0.94, 1.07, r_visor)` ferro scuro con tenue bordo d'ottone attorno a `exp(-pow((r_visor - 0.955) / 0.018, 2.0))`), lasciando `r_visor < 0.88` completamente libero dalla cornice!
-- **Riflesso Fresnel vetro curvo:** alone traslucido chiaro ai margini (`smoothstep(0.45, 0.98, r_visor)`).
-- **Riflessi dinamici sul visore in base ad assetto (`helmet_pitch_rad`, `helmet_roll_rad`, `sun_glint`):**
-  - Ruotare le coordinate schermo con `-helmet_roll_rad` e spostare verticalmente con `-clamp(helmet_pitch_rad, -1.2, 1.2) * 0.28`:
-    - Arco di riflesso superiore (luce del cielo / sole venusiano sulla cupola superiore curva del visore, modulato da `0.45 + 0.55 * sun_glint`, bianco-dorato tenue `alpha <= 0.22`).
-    - Contro-riflesso secondario diffuso ambrato/ocra dalle nubi sottostanti (`alpha <= 0.14`) sul lato opposto curvo.
-    - Micro-banda speculare diagonale leggera sul vetro ai lati (`abs` curva traslucida, mai opaca sul mirino centrale!).
-  - Comporre sotto o insieme a `heat` / `acid` / `hypoxia` / `flash` tramite `over()`.
+- Calcolare `var wing_k := wing_lift_scale(wing_integrity_ratio)`.
+- Scalare `lift *= wing_k` (a `wing_k == 0.0` -> `lift == 0.0`!).
+- Scalare la resistenza laterale d'ala `side_drag *= lerpf(BROKEN_WING_SIDE_DRAG_FACTOR, 1.0, wing_k)` e lo stallo AoA attivo solo se `wing_k > 0.0` (senza ali non c'e' stallo alare, si cade solo per gravita'/balistica!).
+- Includere `"wing_lift_scale": wing_k` nel dizionario ritornato.
 
-In `godot_project/src/visor_overlay.gd`:
-- Non cambiare le chiavi ritornate da `compute_visor_state(data, time_s)`!
-- Aggiungere helper puro:
+### 4. `PlayerController` & `FlightEffects` (`player_controller.gd`, `flight_effects.gd`)
+In `PlayerController`:
+- Costanti visuali/controllo:
   ```gdscript
-  static func compute_sun_glint(pitch_deg: float, alt_km: float) -> float:
-      var p := _num(pitch_deg, 0.0)
-      var a := _num(alt_km, 52.0)
-      var alt_k := clampf((a - 44.0) / 18.0, 0.2, 1.0)
-      var look_k := clampf(0.45 + sin(deg_to_rad(clampf(p, -60.0, 75.0))) * 0.55, 0.15, 1.0)
-      return clampf(alt_k * look_k, 0.0, 1.0)
+  const BROKEN_WING_CONTROL_SCALE: float = 0.35
+  const WING_DAMAGE_PRIMARIES_PCT: float = 75.0
+  const WING_DAMAGE_OUTER_PCT: float = 40.0
   ```
-- Campi e API:
-  ```gdscript
-  var first_person_mode: bool = false
-  var helmet_pitch_rad: float = 0.0
-  var helmet_roll_rad: float = 0.0
-  var sun_glint: float = 0.5
+- `_sync_wing_collider()`:
+  `_wing_collider.disabled = (state != FlightState.FLYING) or balloon_active or suit.is_wings_broken()`
+- In `_process_flying(delta, alt)`:
+  - Autorita' comandi `var ctrl_scale := BROKEN_WING_CONTROL_SCALE if suit.is_wings_broken() else 1.0` su `_pitch_input` e `_roll_input` + `auto_level_rate`.
+  - Passare `suit.wing_health_ratio()` come ultimo argomento a `physics.compute_step(...)`.
+- In `_resolve_collisions(pre_slide_vel)`:
+  - Tracciare `best_wing_hit := (col.get_local_shape() == _wing_collider)`.
+  - Passare `best_wing_hit` a `suit.apply_impact(eff, best_wing_hit)`.
+  - Subito dopo chiamare `_sync_wing_collider()` (se le ali si sono appena spezzate, il collider sparisce nello stesso frame!).
+  - Messaggi HUD chiari se `res["wings_broken"]` o `wing_damage > 0`.
+- In `dock_at(station, instant)`:
+  - Se `suit.wing_integrity < 100.0` e la stazione e' `trawler` o `wild_floater`, avvisare nel messaggio di attracco che le ali non si riparano li' (serve un habitat).
+- Nuova helper visuale `_update_wing_damage_visuals()` richiamata in `_update_visuals()` e `respawn()`:
+  - `var wi := suit.wing_integrity`
+  - `var wings_visible := wi > 0.0`
+  - Per entrambe `_wing_left` e `_wing_right`:
+    - `wing.visible = wings_visible`
+    - `WingSegment_0.visible = wings_visible`
+    - `WingSegment_1.visible = wi >= WING_DAMAGE_OUTER_PCT`
+    - `WingSegment_2.visible = wi >= WING_DAMAGE_OUTER_PCT`
+    - `Primaries.visible = wi >= WING_DAMAGE_PRIMARIES_PCT`
+- In `_emit_telemetry()`: aggiungere `"wing_integrity": suit.wing_integrity` e `"wings_broken": suit.is_wings_broken()`.
 
-  func set_first_person_mode(enabled: bool) -> void:
-      first_person_mode = enabled
-      _apply_state()
-  ```
-- In `update_from_telemetry(data, delta)`: aggiornare `helmet_pitch_rad`, `helmet_roll_rad` e `sun_glint = compute_sun_glint(...)` prima di `_apply_state()`.
-- In `_apply_state()`: impostare `helmet_visor` (`1.0 if first_person_mode else 0.0`), `helmet_pitch_rad`, `helmet_roll_rad`, `sun_glint`; impostare `overlay_rect.visible = active` dove `active` include `first_person_mode` (cosi' in 3a persona con telemetria calma `overlay_rect.visible` rimane `false`, preservando `_test_visor_state()`).
+In `FlightEffects`:
+- In `compute_trail_intensity(...)` / `update_effects(...)`:
+  Se `bool(data.get("wings_broken", false))`: `last_trail_intensity = 0.0` e chiamare `clear_trails()` (niente scie alari senza ali!).
 
-### 5. `HudController` (`godot_project/src/hud_controller.gd`)
-- In `setup()`: connettere `camera.mode_changed` a `_on_camera_mode_changed(mode: int)` e sincronizzare subito `_on_camera_mode_changed(int(camera.get("camera_mode")))` se disponibile; `_on_camera_mode_changed` invoca `visor_overlay.set_first_person_mode(mode == 1)`.
-- In `_build()`: aggiornare `_hint_label.text` aggiungendo `V view` senza superare `884 px`:
-  `"W/S pitch  A/D roll  1-0/\\ thrust (SHIFT 100%)  B balloon  SPACE/F dock/take off  V view  R respawn  TAB target  ESC pause\nBelow 44 km = overheating | Above ~64 km = rarefaction stall"`
+### 5. `HudController` & `CockpitDashboard` (`hud_controller.gd`, `cockpit_dashboard.gd`)
+In `HudController._update_alarms(data)`:
+- Se `bool(data.get("wings_broken", false))`: `"WINGS BROKEN - deploy balloon [B] & dock at habitat"`.
+- Altrimenti se `state == STATE_FLYING` e `float(data.get("wing_integrity", 100.0)) < 60.0`: `"WING DAMAGE (%.0f%%) - repair at habitat"`.
+- Se `state == STATE_DOCKED` su `wild_floater`/`trawler` con `wing_integrity < 99.5`: indicare nell'avviso che serve un habitat per riparare le ali.
+
+In `CockpitDashboard`:
+- Aggiungere `var wing_integrity: float = 100.0`, aggiornato in `update_from_telemetry(data)`.
+- Disegnare in `_draw_gauges()` sotto la lettura compatta della pressione (`PRESSURE_TEXT_X = 160.0`, `FLIGHT_ROW2_Y + 20.0`) la dicitura compatta colorata `WINGS %.0f%%` (verde/ambra/rosso in base alle soglie `75%` / `40%` / `0%`, senza alterare `flight_gauge_specs()` ne' `suit_gauge_specs()`).
 
 ---
 
 ## Criteri di Accettazione
 
-1. **Commutazione `V` (`THIRD_PERSON <-> FIRST_PERSON`) e nessuna occlusione casco:**
-   - Default all'avvio: `THIRD_PERSON` (`camera_mode == 0`), `Helmet.visible == true`, `visor_overlay.first_person_mode == false`.
-   - Premendo `V` (`toggle_camera` o `KEY_V`): passa in `FIRST_PERSON` (`camera_mode == 1`), `Helmet.visible == false`, `visor_overlay.first_person_mode == true`, `overlay_rect.visible == true`, FOV target `76..98`. Ripremendo `V` torna in `THIRD_PERSON` ripristinando `Helmet.visible == true` e camera esterna dietro al pilota.
-2. **Tracciamento continuo 1a persona su tutto l'arco di volo (incl. `±90°` e rollio):**
-   - Posizione camera ancorata a `PlayerController.get_first_person_transform()` (in piedi sul pad a `~1.80 m` guardando `+X`, prono in volo davanti a `Helmet`).
-   - A `pitch = ±90°` o rollio `±90°..180°`, `ChaseCamera.global_transform.basis` resta ortonormale, senza `NaN` ne' capovolgimenti/blocchi da gimbal lock, allineata con la vista del pilota.
-   - `player.collided` applica comunque scossa angolare della camera e flash sul visore anche in 1a persona.
-3. **Visore dell'elmetto e riflessi procedurali:**
-   - `visor_effects.gdshader` resta 100% procedurale (`no sampler2D/texture`), conserva tutti gli uniform precedenti, aggiunge `helmet_visor`, `helmet_pitch_rad`, `helmet_roll_rad`, `sun_glint`.
-   - `VisorOverlay.compute_visor_state()` mantiene invariate le 4 chiavi e la logica precedente; `compute_sun_glint()` e' deterministica, in `[0, 1]` e sicura su `NaN`/`INF`.
+1. **Usura da acido -50%:**
+   - `SuitSystems.ACID_WEAR_RATE == 0.25`.
+   - Test unitario: `100 s` con `acid_intensity = 1.0` producono `25.0%` di `acid_wear` (la meta' rispetto a `0.5`).
+2. **Danni e rottura totale delle ali:**
+   - Urti `>= 6.0 m/s` riducono `wing_integrity` (e colpi sul `WingCollider` applicano `1.35x`); urti ripetuti o violenti portano `wing_integrity == 0.0` (`is_wings_broken() == true`).
+   - A rottura totale: `FlightPhysics.compute_step(..., 0.0)` ha `lift_force == 0.0`; `_wing_left/_wing_right` sono nascoste (e degradazione visiva intermedia sotto `75%` e `40%`); `_wing_collider.disabled == true`; `FlightEffects` interrompe le scie alari; allarme `WINGS BROKEN` mostrato sull'HUD e `wing_integrity` esposta in telemetria + `CockpitDashboard`.
+3. **Riparazione solo sugli habitat:**
+   - Attraccando su `wild_floater` o `trawler` (`wing_repair == 0.0`), `suit.wing_integrity` resta invariata (anche mentre su trawler energia, O2 e usura acida ricaricano).
+   - Attraccando su un `habitat` (`wing_repair == 1.0`), `wing_integrity` sale a `WING_REPAIR_RATE = 30.0 %/s` fino a `100.0`, ripristinando le ali visibili e riattivando `_wing_collider` al successivo `launch()`.
 4. **Suite verdi al 100%:**
-   - `godot --headless --path godot_project --script res://tests/test_runner.gd` -> zero fallimenti (inclusi unit + scene test dedicati per 1a persona, commutazione `V`, assetti estremi `±90°`, occlusione casco e visore/riflessi).
-   - `pytest -v tests/python/test_godot_project.py` -> zero fallimenti (inclusa azione `toggle_camera`, shader visore e replica `compute_sun_glint` / `first_person_basis`).
+   - `godot --headless --path godot_project --script res://tests/test_runner.gd` -> zero fallimenti (aggiornando `suit_refuel_profiles` per la nuova chiave `"wing_repair"` e aggiungendo unit + scene test per acido -50%, danni/rottura ali e riparazione solo su habitat).
+   - `pytest -v tests/python/test_godot_project.py` -> zero fallimenti (aggiornando profili & aggiungendo repliche/assert per `ACID_WEAR_RATE == 0.25`, `wing_integrity`, `wing_lift_scale`, `WING_REPAIR_RATE`).

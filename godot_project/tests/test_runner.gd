@@ -107,6 +107,10 @@ func _initialize() -> void:
 	_run("flight_gauges_integrated", _test_flight_gauges_integrated)
 	_run("first_person_basis_and_glint", _test_first_person_units)
 	_run("helmet_visor_overlay", _test_helmet_visor_overlay)
+	_run("acid_wear_halved", _test_acid_wear_halved)
+	_run("wing_damage_suit", _test_wing_damage_suit)
+	_run("wing_lift_scale_physics", _test_wing_lift_physics)
+	_run("wing_damage_hud_dashboard_effects", _test_wing_damage_ui)
 
 	var packed: PackedScene = load(MAIN_SCENE_PATH)
 	_current = "main_scene_loads"
@@ -163,6 +167,7 @@ func _process(_delta: float) -> bool:
 		_run("throttle_in_scene", _test_throttle_scene)
 		_run("launch_outward_from_habitats_in_scene", _test_launch_outward_scene)
 		_run("first_person_camera_in_scene", _test_first_person_scene)
+		_run("wing_damage_in_scene", _test_wing_damage_scene)
 		_finish()
 		return true
 	return false
@@ -909,10 +914,10 @@ func _test_ecosystem_profiles() -> void:
 	_approx(E.crown_top_y(E.KIND_TRAWLER, 10.0), 10.0 * E.TRAWLER_DOME_RATIO, 0.0001, "corona trawler")
 	_approx(E.crown_top_y(E.KIND_WILD_FLOATER, NAN), E.MIN_RADIUS_M * E.DOME_HEIGHT_RATIO, 0.0001, "raggio NaN clampato")
 	var wf := E.refuel_profile_for_kind(E.KIND_WILD_FLOATER)
-	_check(wf == {"energy": 0.0, "oxygen": 0.6, "balloon_gas": 0.45, "cooling": 0.5, "acid_repair": 0.0}, "profilo wild floater")
+	_check(wf == {"energy": 0.0, "oxygen": 0.6, "balloon_gas": 0.45, "cooling": 0.5, "acid_repair": 0.0, "wing_repair": 0.0}, "profilo wild floater")
 	var tr := E.refuel_profile_for_kind(E.KIND_TRAWLER)
-	_check(tr == {"energy": 0.65, "oxygen": 0.85, "balloon_gas": 0.85, "cooling": 0.8, "acid_repair": 0.6}, "profilo trawler")
-	_check(E.refuel_profile_for_kind("habitat") == {"energy": 1.0, "oxygen": 1.0, "balloon_gas": 1.0, "cooling": 1.0, "acid_repair": 1.0}, "profilo habitat")
+	_check(tr == {"energy": 0.65, "oxygen": 0.85, "balloon_gas": 0.85, "cooling": 0.8, "acid_repair": 0.6, "wing_repair": 0.0}, "profilo trawler")
+	_check(E.refuel_profile_for_kind("habitat") == {"energy": 1.0, "oxygen": 1.0, "balloon_gas": 1.0, "cooling": 1.0, "acid_repair": 1.0, "wing_repair": 1.0}, "profilo habitat")
 	wf["energy"] = 9.0
 	_check(float(E.refuel_profile_for_kind(E.KIND_WILD_FLOATER)["energy"]) == 0.0, "profili restituiti come copie")
 	# Dati mancanti o malformati: ecosistema di riserva, nessun crash.
@@ -4435,4 +4440,216 @@ func _test_first_person_scene() -> void:
 	var hint := hud.get_node_or_null("HudRoot/HintLabel") as Label
 	_check(hint != null and hint.text.contains("V view"), "aiuto con V view")
 	_check(hint != null and hint.get_combined_minimum_size().x <= 884.0, "riga di aiuto entro 884 px (%.0f)" % hint.get_combined_minimum_size().x)
+	player.call("respawn")
+
+
+func _test_acid_wear_halved() -> void:
+	var S := SuitSystemsScript
+	_approx(S.ACID_WEAR_RATE, 0.25, 0.0, "ACID_WEAR_RATE 0.25")
+	var suit := S.new()
+	var atmo := _model().sample(52.0)
+	atmo["acid_intensity"] = 1.0
+	for i in range(100):
+		suit.step(1.0, atmo, 0.0, false, false)
+	_approx(suit.acid_wear, 25.0, 0.001, "100 s con acido pieno -> 25%% (%.3f)" % suit.acid_wear)
+
+
+func _test_wing_damage_suit() -> void:
+	var S := SuitSystemsScript
+	_check(S.WING_DAMAGE_MIN == 12.0 and S.WING_DAMAGE_MAX == 70.0 and S.WING_HIT_MULTIPLIER == 1.35 and S.WING_REPAIR_RATE == 30.0, "costanti ali")
+	var suit := S.new()
+	_approx(suit.wing_integrity, 100.0, 0.0, "ali integre all'inizio")
+	_check(not suit.is_wings_broken() and suit.wing_health_ratio() == 1.0, "ali sane")
+	var soft: Dictionary = suit.apply_impact(5.9)
+	_check(not bool(soft["damaged"]) and float(soft["wing_damage"]) == 0.0 and not bool(soft["wings_broken"]), "sotto 6 m/s nessun danno alle ali")
+	_approx(suit.wing_integrity, 100.0, 0.0, "ali intatte dopo contatto lieve")
+	var sev := (20.0 - 6.0) / (38.0 - 6.0)
+	var r: Dictionary = suit.apply_impact(20.0)
+	var want := lerpf(12.0, 70.0, sev)
+	_approx(float(r["wing_damage"]), want, 0.0001, "urto 20 m/s: danno ali %.1f" % want)
+	_approx(suit.wing_integrity, 100.0 - want, 0.0001, "integrita' ridotta")
+	var hit := S.new()
+	var rw: Dictionary = hit.apply_impact(20.0, true)
+	_approx(float(rw["wing_damage"]), want * 1.35, 0.0001, "colpo sull'ala x1.35")
+	var weak := S.new()
+	_approx(float(weak.apply_impact(6.0)["wing_damage"]), 12.0, 0.0001, "urto minimo: 12 punti")
+	var rep := S.new()
+	var n := 0
+	while not rep.is_wings_broken() and n < 20 and rep.status == S.Status.ALIVE:
+		rep.oxygen = 100.0
+		rep.acid_wear = 0.0
+		rep.apply_impact(25.0, true)
+		n += 1
+	_check(rep.is_wings_broken() and rep.wing_integrity == 0.0, "urti ripetuti: ali spezzate (%d urti)" % n)
+	_check(rep.status == S.Status.ALIVE, "ali spezzate ma pilota vivo")
+	var dead := S.new()
+	var rl: Dictionary = dead.apply_impact(38.0)
+	_check(bool(rl["lethal"]) and bool(rl["wings_broken"]) and dead.wing_integrity == 0.0, "urto letale: ali a 0")
+	_approx(float(rl["wing_damage"]), 100.0, 0.0, "urto letale: danno pieno")
+	dead.reset()
+	_approx(dead.wing_integrity, 100.0, 0.0, "reset: ali a 100")
+	# Riparazione solo sugli habitat.
+	var E := EcosystemModelScript
+	for kind in ["wild_floater", "trawler"]:
+		var s2 := S.new()
+		s2.wing_integrity = 30.0
+		s2.energy = 50.0
+		s2.oxygen = 50.0
+		s2.acid_wear = 40.0
+		s2.refuel(2.0, 1.0, E.refuel_profile_for_kind(kind))
+		_approx(s2.wing_integrity, 30.0, 0.0, "%s: ali non riparate" % kind)
+		_check(s2.oxygen > 50.0, "%s: O2 ricaricato" % kind)
+	var tr := S.new()
+	tr.acid_wear = 40.0
+	tr.energy = 50.0
+	tr.refuel(2.0, 1.0, E.refuel_profile_for_kind("trawler"))
+	_check(tr.acid_wear < 40.0 and tr.energy > 50.0, "trawler: energia e acido si ricaricano")
+	var hb := S.new()
+	hb.wing_integrity = 10.0
+	hb.refuel(1.0, 1.0, E.refuel_profile_for_kind("habitat"))
+	_approx(hb.wing_integrity, 40.0, 0.0001, "habitat: +30%/s")
+	hb.refuel(5.0, 1.0, E.refuel_profile_for_kind("habitat"))
+	_approx(hb.wing_integrity, 100.0, 0.0, "habitat: fino a 100")
+	var base := S.new()
+	base.wing_integrity = 0.0
+	base.refuel(1.0)
+	_approx(base.wing_integrity, 30.0, 0.0001, "profilo vuoto = habitat")
+
+
+func _test_wing_lift_physics() -> void:
+	var F := FlightPhysicsScript
+	_approx(F.BROKEN_WING_SIDE_DRAG_FACTOR, 0.25, 0.0, "smorzamento laterale residuo 0.25")
+	_approx(F.wing_lift_scale(0.5), 0.5, 0.0, "scala 0.5")
+	_approx(F.wing_lift_scale(-1.0), 0.0, 0.0, "scala limitata a 0")
+	_approx(F.wing_lift_scale(3.0), 1.0, 0.0, "scala limitata a 1")
+	_approx(F.wing_lift_scale(NAN), 1.0, 0.0, "NaN -> 1")
+	_approx(F.wing_lift_scale(INF), 1.0, 0.0, "INF -> 1")
+	var phys := F.new()
+	phys.turbulence_enabled = false
+	var atmo := _model().sample(52.0)
+	var b := Basis.from_euler(Vector3(deg_to_rad(5.0), 0.0, 0.0))
+	var v := Vector3(0.0, -2.0, -40.0)
+	var full: Dictionary = phys.compute_step(v, b, atmo, 0.0, false, 0.016)
+	var full2: Dictionary = phys.compute_step(v, b, atmo, 0.0, false, 0.016, Vector3.ZERO, 1.0)
+	_approx(float(full["lift_force"]), float(full2["lift_force"]), 0.0, "default = ali sane")
+	_approx(float(full["wing_lift_scale"]), 1.0, 0.0, "wing_lift_scale nel risultato")
+	var half: Dictionary = phys.compute_step(v, b, atmo, 0.0, false, 0.016, Vector3.ZERO, 0.5)
+	_approx(float(half["lift_force"]), float(full["lift_force"]) * 0.5, 0.0001, "portanza dimezzata a 50%")
+	var broken: Dictionary = phys.compute_step(v, b, atmo, 0.0, false, 0.016, Vector3.ZERO, 0.0)
+	_approx(float(broken["lift_force"]), 0.0, 0.0, "ali spezzate: portanza zero")
+	_check((broken["velocity"] as Vector3).y < (full["velocity"] as Vector3).y, "ali spezzate: si cade di piu'")
+	var steep := Vector3(0.0, -30.0, -10.0)
+	var st_full: Dictionary = phys.compute_step(steep, Basis.IDENTITY, atmo, 0.0, false, 0.016)
+	var st_broken: Dictionary = phys.compute_step(steep, Basis.IDENTITY, atmo, 0.0, false, 0.016, Vector3.ZERO, 0.0)
+	_check(bool(st_full["is_stalled_aoa"]) and not bool(st_broken["is_stalled_aoa"]), "senza ali nessuno stallo alare")
+	var side := Vector3(15.0, 0.0, -30.0)
+	var sd_full: Dictionary = phys.compute_step(side, Basis.IDENTITY, atmo, 0.0, false, 0.05)
+	var sd_broken: Dictionary = phys.compute_step(side, Basis.IDENTITY, atmo, 0.0, false, 0.05, Vector3.ZERO, 0.0)
+	_check((sd_broken["velocity"] as Vector3).x > (sd_full["velocity"] as Vector3).x, "ali spezzate: meno smorzamento laterale")
+
+
+func _test_wing_damage_ui() -> void:
+	var D := CockpitDashboardScript
+	_check(D.wing_status_color(100.0) == D.OK_GREEN and D.wing_status_color(75.0) == D.OK_GREEN, "WINGS verde >= 75")
+	_check(D.wing_status_color(60.0) == D.AMBER and D.wing_status_color(40.0) == D.AMBER, "WINGS ambra >= 40")
+	_check(D.wing_status_color(39.0) == D.ALERT_RED and D.wing_status_color(0.0) == D.ALERT_RED, "WINGS rosso sotto 40")
+	var dash: Variant = D.new()
+	dash.update_from_telemetry({"wing_integrity": 42.0})
+	_approx(float(dash.wing_integrity), 42.0, 0.0, "cruscotto: integrita' ali dalla telemetria")
+	dash.update_from_telemetry({"wing_integrity": NAN})
+	_approx(float(dash.wing_integrity), 100.0, 0.0, "cruscotto: NaN -> 100")
+	_check(dash.flight_gauge_specs().size() == 5 and dash.suit_gauge_specs().size() == 4, "quadranti invariati")
+	dash.free()
+	var fx := FlightEffectsScript.new()
+	fx.update_effects(0.016, {"state": 1, "airspeed": 60.0, "roll_deg": 40.0, "density_factor": 1.0})
+	_check(fx.last_trail_intensity > 0.0, "scie con ali sane in virata")
+	fx.update_effects(0.016, {"state": 1, "airspeed": 60.0, "roll_deg": 40.0, "density_factor": 1.0, "wings_broken": true})
+	_approx(fx.last_trail_intensity, 0.0, 0.0, "ali spezzate: nessuna scia")
+	_check(fx.trail_points_left.is_empty() and fx.trail_points_right.is_empty(), "ali spezzate: scie cancellate")
+	fx.free()
+
+
+func _test_wing_damage_scene() -> void:
+	var player := _scene.get_node_or_null("Player")
+	var hud := _scene.get_node_or_null("HUD")
+	if player == null or hud == null:
+		_check(false, "Player e HUD presenti")
+		return
+	var suit: SuitSystemsScript = player.get("suit")
+	var P := PlayerControllerScript
+	_check(P.BROKEN_WING_CONTROL_SCALE == 0.35 and P.WING_DAMAGE_PRIMARIES_PCT == 75.0 and P.WING_DAMAGE_OUTER_PCT == 40.0, "costanti danno ali")
+	player.call("respawn")
+	var habitat: Node3D = player.get("last_station")
+	var wl := player.get("_wing_left") as Node3D
+	var wr := player.get("_wing_right") as Node3D
+	var collider := player.get("_wing_collider") as CollisionShape3D
+	player.call("launch")
+	player.call("_sync_wing_collider")
+	_check(not collider.disabled, "in volo: collider ali attivo")
+	var stages := [[100.0, true, true, true], [74.0, true, true, false], [39.0, true, false, false], [0.0, false, false, false]]
+	for st: Array in stages:
+		suit.wing_integrity = float(st[0])
+		player.call("_update_wing_damage_visuals")
+		for w: Node3D in [wl, wr]:
+			_check(w.visible == bool(st[1]) and (w.get_node("WingSegment_0") as Node3D).visible == bool(st[1]), "%s a %.0f%%: ala %s" % [w.name, st[0], st[1]])
+			_check((w.get_node("WingSegment_1") as Node3D).visible == bool(st[2]) and (w.get_node("WingSegment_2") as Node3D).visible == bool(st[2]), "%s a %.0f%%: sezioni esterne %s" % [w.name, st[0], st[2]])
+			_check((w.get_node("Primaries") as Node3D).visible == bool(st[3]), "%s a %.0f%%: remiganti %s" % [w.name, st[0], st[3]])
+	# Ali spezzate in volo: niente portanza, comandi al 35%, collider spento, allarme.
+	suit.wing_integrity = 0.0
+	player.call("_sync_wing_collider")
+	_check(collider.disabled, "ali spezzate: collider disattivato")
+	var alt: float = player.call("get_altitude_km")
+	player.set("last_atmo", (player.get("atmosphere") as AtmosphereModelScript).sample(alt))
+	Input.action_press("pitch_up")
+	player.call("_process_flying", 0.016, alt)
+	Input.action_release("pitch_up")
+	_approx(float(player.get("_pitch_input")), 0.35, 0.0001, "ali spezzate: beccheggio al 35%")
+	var lf: Dictionary = player.get("last_flight")
+	_approx(float(lf["lift_force"]), 0.0, 0.0, "ali spezzate: portanza zero in volo")
+	player.call("_emit_telemetry")
+	var tele: Dictionary = player.get("last_telemetry")
+	_check(float(tele["wing_integrity"]) == 0.0 and bool(tele["wings_broken"]), "telemetria ali")
+	hud.call("on_telemetry", tele)
+	var alarm := hud.get("_alarm_label") as Label
+	_check(alarm.text.contains("WINGS BROKEN - deploy balloon [B] & dock at habitat"), "allarme WINGS BROKEN")
+	var dash: Variant = hud.get("cockpit_dashboard")
+	_approx(float(dash.wing_integrity), 0.0, 0.0, "cruscotto: WINGS 0%")
+	# Il pallone resta disponibile.
+	player.call("_toggle_balloon")
+	_check(bool(player.get("balloon_active")), "ali spezzate: il pallone si apre")
+	player.call("_toggle_balloon")
+	# Ali danneggiate ma non spezzate: allarme WING DAMAGE.
+	suit.wing_integrity = 50.0
+	player.call("_emit_telemetry")
+	hud.call("on_telemetry", player.get("last_telemetry"))
+	_check(alarm.text.contains("WING DAMAGE (50%) - repair at habitat"), "allarme WING DAMAGE")
+	# Floater e trawler non riparano le ali.
+	for kind in [EcosystemModelScript.KIND_WILD_FLOATER, EcosystemModelScript.KIND_TRAWLER]:
+		var org := _pick_organism(kind, false, false)
+		if org == null:
+			_check(false, "organismo %s presente" % kind)
+			continue
+		suit.wing_integrity = 20.0
+		suit.oxygen = 50.0
+		player.call("dock_at", org, true)
+		for i in range(30):
+			player.call("_process_docked", 0.1)
+		_approx(suit.wing_integrity, 20.0, 0.0, "%s: ali non riparate" % kind)
+		_check(suit.oxygen > 50.0, "%s: O2 ricaricato" % kind)
+		player.call("_emit_telemetry")
+		hud.call("on_telemetry", player.get("last_telemetry"))
+		_check(alarm.text.contains("repair only at a habitat"), "%s: avviso riparazione solo su habitat" % kind)
+		player.call("launch")
+	# Habitat: riparazione a 30%/s fino a 100, ali visibili e collider attivo al decollo.
+	suit.wing_integrity = 0.0
+	player.call("dock_at", habitat, true)
+	player.call("_process_docked", 1.0)
+	_approx(suit.wing_integrity, 30.0, 0.001, "habitat: +30% in 1 s")
+	for i in range(30):
+		player.call("_process_docked", 0.1)
+	_approx(suit.wing_integrity, 100.0, 0.0, "habitat: ali riparate al 100%")
+	player.call("_update_wing_damage_visuals")
+	_check(wl.visible and wr.visible and (wl.get_node("Primaries") as Node3D).visible, "ali di nuovo visibili")
+	player.call("launch")
+	_check(not collider.disabled, "decollo: collider ali riattivato")
 	player.call("respawn")

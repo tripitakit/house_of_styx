@@ -17,7 +17,7 @@ Graphics, audio and animations are all procedural: the project uses no external 
 
 - **Atmosphere:** realistic profile (VIRA) with temperature, pressure, density, super-rotation wind and acid rain.
 - **Flight:** physics with lift, drag, stall and limited thrust.
-- **Wings:** they fold in a dive and in a steep climb.
+- **Wings:** they fold in a dive and in a steep climb; collisions damage them up to total failure, and only habitats can repair them.
 - **Suit:** energy, oxygen, heat and acid wear.
 - **Emergency balloon:** deploys in flight and retracts the wings.
 - **World:** 10 habitats, 44 organisms drifting with the wind, weather cells with storms, lightning and drafts.

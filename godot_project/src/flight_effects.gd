@@ -60,7 +60,11 @@ func update_effects(delta: float, data: Dictionary) -> void:
 	var roll_abs := maxf(absf(_num(data.get("roll_input", 0.0))), absf(_num(data.get("roll_deg", 0.0))) / 60.0)
 	last_trail_intensity = compute_trail_intensity(_num(data.get("airspeed", 0.0)), roll_abs,
 		_num(data.get("density_factor", 1.0)), flying)
-	if not flying:
+	# Ali spezzate: niente scie dalle punte (le ali non ci sono piu').
+	var wings_broken := bool(data.get("wings_broken", false))
+	if wings_broken:
+		last_trail_intensity = 0.0
+	if not flying or wings_broken:
 		clear_trails()
 	else:
 		_advance_trail(trail_points_left, _left_tip)

@@ -10,6 +10,8 @@ extends RefCounted
 ## Sopra ~64 km (rho < 0.25 kg/m^3) scatta lo stallo da rarefazione: ne' ali ne' motore
 ## possono sostenere la quota e il pilota ricade verso strati piu' densi.
 
+## Smorzamento laterale residuo (tronchi d'ala e corpo) con le ali spezzate.
+const BROKEN_WING_SIDE_DRAG_FACTOR: float = 0.25
 const VENUS_GRAVITY: float = 8.87               # m/s^2 (0.904 g)
 const REF_DENSITY_KG_M3: float = 1.225          # densita' di riferimento ~1 bar
 const RAREFACTION_DENSITY_THRESHOLD: float = 0.25 # sotto questa soglia: stallo da rarefazione
@@ -70,6 +72,13 @@ var turbulence_enabled: bool = true
 var _time: float = 0.0
 
 
+## Fattore [0, 1] della portanza in base all'integrita' delle ali; non finito -> 1 (ali sane).
+static func wing_lift_scale(wing_integrity_ratio: float) -> float:
+	if is_nan(wing_integrity_ratio) or is_inf(wing_integrity_ratio):
+		return 1.0
+	return clampf(wing_integrity_ratio, 0.0, 1.0)
+
+
 func compute_step(
 	velocity: Vector3,
 	basis: Basis,
@@ -77,7 +86,8 @@ func compute_step(
 	thrust_input: float,
 	balloon_active: bool,
 	dt: float,
-	extra_wind: Vector3 = Vector3.ZERO
+	extra_wind: Vector3 = Vector3.ZERO,
+	wing_integrity_ratio: float = 1.0
 ) -> Dictionary:
 	var v := _sanitize_vector(velocity)
 	# Vortici, updraft e downdraft di WeatherSystem (ZERO = comportamento baseline identico).
@@ -89,6 +99,8 @@ func compute_step(
 	var wind_speed := _get_float(atmo, "wind_speed_ms", 0.0)
 	var acid := clampf(_get_float(atmo, "acid_intensity", 0.0), 0.0, 1.0)
 	var throttle := 0.0 if is_nan(thrust_input) else clampf(thrust_input, 0.0, 1.0)
+	# Ali danneggiate: portanza e smorzamento laterale in proporzione; spezzate = zero portanza.
+	var wing_k := wing_lift_scale(wing_integrity_ratio)
 
 	var stalled := rho < RAREFACTION_DENSITY_THRESHOLD
 	var density_factor := clampf(rho / REF_DENSITY_KG_M3, DENSITY_FACTOR_MIN, DENSITY_FACTOR_MAX)
@@ -109,7 +121,7 @@ func compute_step(
 	if airspeed > 0.5:
 		aoa = atan2(-v_up, maxf(v_fwd, 0.5))
 	var coeffs := lift_drag_coeffs(aoa)
-	var is_stalled_aoa := (not stalled) and airspeed > 1.0 and (
+	var is_stalled_aoa := (not stalled) and wing_k > 0.0 and airspeed > 1.0 and (
 		absf(aoa) > STALL_AOA_RAD or (v_fwd < STALL_MIN_FORWARD_SPEED and airspeed > 2.0))
 
 	# Pressione dinamica per unita' di massa.
@@ -118,6 +130,7 @@ func compute_step(
 	if stalled:
 		var r := rho / RAREFACTION_DENSITY_THRESHOLD
 		lift *= r * r
+	lift *= wing_k
 
 	# Spinta del propulsore flatpack.
 	var thrust_factor := clampf(rho / THRUST_DENSITY_REF, THRUST_FACTOR_MIN, THRUST_FACTOR_MAX)
@@ -140,6 +153,7 @@ func compute_step(
 		"weather_wind": flow,
 		"aoa_deg": rad_to_deg(aoa),
 		"is_stalled_aoa": is_stalled_aoa,
+		"wing_lift_scale": wing_k,
 	}
 	if h <= 0.0:
 		return result
@@ -159,6 +173,7 @@ func compute_step(
 	if airspeed > 0.001:
 		drag_vec -= v_air / airspeed * (q_m * coeffs.y)
 	var side_drag := -right * (v_side * SIDE_DRAG_COEFF * rho * WING_AREA_OVER_MASS * maxf(airspeed, 2.0))
+	side_drag *= lerpf(BROKEN_WING_SIDE_DRAG_FACTOR, 1.0, wing_k)
 
 	var acc := aero + drag_vec + side_drag + Vector3.UP * (buoyancy - VENUS_GRAVITY)
 	if balloon_active:

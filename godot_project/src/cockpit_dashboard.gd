@@ -91,6 +91,7 @@ var balloon_stored_o2: float = 0.0
 var balloon_active: bool = false
 var suit_heat: float = 0.0
 var acid_wear: float = 0.0
+var wing_integrity: float = 100.0
 
 
 func _ready() -> void:
@@ -120,6 +121,7 @@ func update_from_telemetry(data: Dictionary) -> void:
 	balloon_active = bool(data.get("balloon_active", false))
 	suit_heat = clampf(_num(data.get("suit_heat", 0.0), 0.0), 0.0, 100.0)
 	acid_wear = clampf(_num(data.get("acid_wear", 0.0), 0.0), 0.0, 100.0)
+	wing_integrity = clampf(_num(data.get("wing_integrity", 100.0), 100.0), 0.0, 100.0)
 	queue_redraw()
 
 
@@ -295,6 +297,18 @@ func _draw_gauges(font: Font) -> void:
 	if font != null:
 		draw_string(font, Vector2(PRESSURE_TEXT_X - 40.0, FLIGHT_ROW2_Y + 4.0), "P %.2f bar" % pressure_bar,
 			HORIZONTAL_ALIGNMENT_CENTER, 80, 11, TEXT)
+		draw_string(font, Vector2(PRESSURE_TEXT_X - 40.0, FLIGHT_ROW2_Y + 20.0), "WINGS %.0f%%" % wing_integrity,
+			HORIZONTAL_ALIGNMENT_CENTER, 80, 11, wing_status_color(wing_integrity))
+
+
+## Colore della lettura WINGS: verde >= 75%, ambra >= 40%, rosso sotto (e a rottura).
+static func wing_status_color(integrity_pct: float) -> Color:
+	var w := _num(integrity_pct, 0.0)
+	if w >= 75.0:
+		return OK_GREEN
+	if w >= 40.0:
+		return AMBER
+	return ALERT_RED
 
 
 ## Quadrante ad arco di 240 gradi (apertura in basso) senza disco di fondo: lunetta d'ottone,

@@ -178,8 +178,10 @@ func _physics_process(delta: float) -> void:
 
 
 func _process_flying(delta: float, alt: float) -> void:
-	_pitch_input = Input.get_axis("pitch_down", "pitch_up")
-	_roll_input = Input.get_axis("roll_left", "roll_right")
+	# Con le ali spezzate restano solo il corpo e i tronchi: comandi al 35%.
+	var ctrl_scale := BROKEN_WING_CONTROL_SCALE if suit.is_wings_broken() else 1.0
+	_pitch_input = Input.get_axis("pitch_down", "pitch_up") * ctrl_scale
+	_roll_input = Input.get_axis("roll_left", "roll_right") * ctrl_scale
 
 	# Assetto: beccheggio e rollio locali, virata indotta dall'inclinazione.
 	rotate_object_local(Vector3.RIGHT, _pitch_input * pitch_rate * delta)
@@ -191,7 +193,7 @@ func _process_flying(delta: float, alt: float) -> void:
 	var right := global_transform.basis.x
 	rotate(Vector3.UP, right.y * yaw_from_bank * delta)
 	if absf(_roll_input) < 0.1:
-		rotate_object_local(Vector3.FORWARD, right.y * auto_level_rate * delta)
+		rotate_object_local(Vector3.FORWARD, right.y * auto_level_rate * ctrl_scale * delta)
 	transform.basis = transform.basis.orthonormalized()
 
 	thrust_ratio = effective_thrust_ratio(throttle_preset, Input.get_action_strength("thrust"), suit.can_use_thrust())
@@ -200,7 +202,7 @@ func _process_flying(delta: float, alt: float) -> void:
 		_toggle_balloon()
 
 	var extra_wind: Vector3 = last_weather.get("wind_delta", Vector3.ZERO)
-	last_flight = physics.compute_step(velocity, global_transform.basis, last_atmo, thrust_ratio, balloon_active, delta, extra_wind)
+	last_flight = physics.compute_step(velocity, global_transform.basis, last_atmo, thrust_ratio, balloon_active, delta, extra_wind, suit.wing_health_ratio())
 	velocity = last_flight["velocity"]
 	var pre_slide_vel := velocity
 	move_and_slide()
@@ -331,11 +333,12 @@ func dock_at(station: Node3D, instant: bool = false) -> void:
 		flight_effects.clear_trails()
 	state_changed.emit(state)
 	docked.emit(station)
+	var wing_note := " - wings not repaired here, dock at a habitat" if suit.wing_integrity < SuitSystemsScript.RESOURCE_MAX else ""
 	match station_kind(station):
 		KIND_WILD_FLOATER:
-			hud_message.emit("PERCHED on %s: extracting O2 and gas, no energy recharge" % _station_name(station), Color(0.7, 1.0, 0.45))
+			hud_message.emit("PERCHED on %s: extracting O2 and gas, no energy recharge%s" % [_station_name(station), wing_note], Color(0.7, 1.0, 0.45))
 		KIND_TRAWLER:
-			hud_message.emit("DOCKED on trawler %s: reduced resupply" % _station_name(station), Color(0.5, 1.0, 0.85))
+			hud_message.emit("DOCKED on trawler %s: reduced resupply%s" % [_station_name(station), wing_note], Color(0.5, 1.0, 0.85))
 		_:
 			hud_message.emit("DOCKED at %s: resupplying" % _station_name(station), Color(0.5, 1.0, 0.6))
 
@@ -381,6 +384,7 @@ func respawn() -> void:
 	var station := last_station
 	if station != null:
 		dock_at(station, true)
+	_update_wing_damage_visuals()
 	if flight_effects != null:
 		flight_effects.clear_trails()
 	respawned.emit(station)
@@ -430,6 +434,7 @@ func _resolve_collisions(pre_slide_vel: Vector3) -> void:
 	var best: Dictionary = {}
 	var best_station: Node3D = null
 	var best_bio := false
+	var best_wing_hit := false
 	for i in range(count):
 		var col := get_slide_collision(i)
 		if col == null:
@@ -446,6 +451,7 @@ func _resolve_collisions(pre_slide_vel: Vector3) -> void:
 			best = r
 			best_station = station
 			best_bio = bio
+			best_wing_hit = _wing_collider != null and col.get_local_shape() == _wing_collider
 	if best.is_empty() or float(best["closing_speed"]) <= 0.0:
 		return
 	velocity = best["velocity"]
@@ -460,14 +466,19 @@ func _resolve_collisions(pre_slide_vel: Vector3) -> void:
 		hud_message.emit("Contact with %s (%.1f m/s)" % [obstacle, eff], Color(0.95, 0.85, 0.55))
 		return
 	_impact_cooldown = IMPACT_COOLDOWN_S
-	var res := suit.apply_impact(eff)
+	var res := suit.apply_impact(eff, best_wing_hit)
+	# Ali appena spezzate: il collider largo sparisce nello stesso frame.
+	_sync_wing_collider()
 	var sev := float(res.get("severity", 0.0))
 	collided.emit(eff, maxf(sev, 0.15), obstacle)
 	if bool(res.get("lethal", false)):
 		hud_message.emit("CRASH into %s (%.0f m/s)" % [obstacle, eff], Color(1.0, 0.3, 0.2))
+	elif bool(res.get("wings_broken", false)):
+		hud_message.emit("WINGS BROKEN on %s (%.0f m/s): deploy balloon [B] and reach a habitat" % [obstacle, eff], Color(1.0, 0.3, 0.2))
 	else:
 		var what := "membrane of" if best_bio else "hull of"
-		hud_message.emit("IMPACT with %s %s (%.0f m/s): suit damaged" % [what, obstacle, eff], Color(1.0, 0.7, 0.25))
+		var wing_txt := ", wings %.0f%%" % suit.wing_integrity if float(res.get("wing_damage", 0.0)) > 0.0 else ""
+		hud_message.emit("IMPACT with %s %s (%.0f m/s): suit damaged%s" % [what, obstacle, eff, wing_txt], Color(1.0, 0.7, 0.25))
 
 
 ## Stazione (habitat o organismo) che possiede il collider urtato, o null.
@@ -552,6 +563,8 @@ func _emit_telemetry() -> void:
 		"balloon_stored_o2": suit.balloon_stored_o2,
 		"suit_heat": suit.suit_heat,
 		"acid_wear": suit.acid_wear,
+		"wing_integrity": suit.wing_integrity,
+		"wings_broken": suit.is_wings_broken(),
 		"overheat_warning": suit.is_overheating_warning(),
 		"status": suit.status,
 		"death_cause": death_cause,
@@ -638,6 +651,12 @@ const VISOR_SILVER: Color = Color(0.86, 0.90, 0.95)
 ## Modulo motore flatpack: larghezza (X), altezza (Y), lunghezza (Z).
 const FLATPACK_SIZE: Vector3 = Vector3(0.78, 0.24, 0.95)
 const WING_SEGMENTS: int = 3
+## Ali spezzate: autorita' residua dei comandi (solo corpo e tronchi d'ala).
+const BROKEN_WING_CONTROL_SCALE: float = 0.35
+## Soglie visive del danno alle ali (integrita' %): sotto 75 via le remiganti,
+## sotto 40 via le sezioni media ed esterna, a 0 ali assenti.
+const WING_DAMAGE_PRIMARIES_PCT: float = 75.0
+const WING_DAMAGE_OUTER_PCT: float = 40.0
 ## Pose delle 3 porzioni alari (spalla/omero, gomito/avambraccio, polso/mano), in rad:
 ## freccia (sweep, verso dietro), arco/diedro (arch, verso l'alto), torsione della corda (twist).
 ## Aperto: arco naturale da gabbiano/rapace.
@@ -687,9 +706,26 @@ func _build_collision() -> void:
 
 ## Collider alare attivo solo in volo ad ali aperte: attraccato, morto o col pallone aperto
 ## (ali retratte) niente contatti fantasma larghi 5.4 m.
+## Danno visibile alle ali: remiganti perse sotto 75%, sezioni media/esterna sotto 40%,
+## ali assenti a rottura totale.
+func _update_wing_damage_visuals() -> void:
+	var wi := suit.wing_integrity
+	var wings_visible := wi > 0.0
+	for wing in [_wing_left, _wing_right]:
+		if wing == null or not is_instance_valid(wing):
+			continue
+		(wing as Node3D).visible = wings_visible
+		var parts := {"WingSegment_0": wings_visible, "WingSegment_1": wi >= WING_DAMAGE_OUTER_PCT,
+			"WingSegment_2": wi >= WING_DAMAGE_OUTER_PCT, "Primaries": wi >= WING_DAMAGE_PRIMARIES_PCT}
+		for part in parts:
+			var n := (wing as Node3D).get_node_or_null(part) as Node3D
+			if n != null:
+				n.visible = bool(parts[part])
+
+
 func _sync_wing_collider() -> void:
 	if _wing_collider != null:
-		_wing_collider.disabled = (state != FlightState.FLYING) or balloon_active
+		_wing_collider.disabled = (state != FlightState.FLYING) or balloon_active or suit.is_wings_broken()
 
 
 func _build_visuals() -> void:
@@ -1027,6 +1063,7 @@ func _build_balloon() -> void:
 func _update_visuals(delta: float) -> void:
 	if _visual_root == null:
 		return
+	_update_wing_damage_visuals()
 	var flying := state == FlightState.FLYING
 	# Radice delle ali: diedro col beccheggio (entrambe le spalle su) e rollio differenziale.
 	# La freccia (anche quella da velocita') sta nelle tre giunzioni.
