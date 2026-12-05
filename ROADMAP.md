@@ -1,85 +1,85 @@
 # ROADMAP: Venus Wing-Kit (*The House of Styx* — Godot 4)
 
-Documento generale delle linee di sviluppo del gioco. Ogni fase è pensata per essere eseguita in iterazioni incrementali retrocompatibili tramite il workflow `.agent-sync/`.
+Overview of the game's development lines. Each phase is meant to be delivered in incremental, backward-compatible iterations through the `.agent-sync/` workflow.
 
 ---
 
-## Stato Attuale (Baseline Completata)
+## Current State (Baseline Completed)
 
-- [x] **Atmosfera VIRA (40–70 km) & Lore *The House of Styx*:** profilo stratificato (temperatura, pressione, densità, vento zonale di super-rotazione, pioggia di acido solforico), banchi nuvolosi procedurali, 4 habitat fluttuanti (*Relais D'Aquillon*, *Causapscal-des-Profondeurs*, *Poste Saint-Laurent*, *Causapscal-des-Vents*).
-- [x] **Sopravvivenza Tuta & Pallone di Sicurezza:** consumo/rifornimento energia, ossigeno, gas pallone; morte per surriscaldamento `< 44 km` e ipossia; usura acida; galleggiamento d'emergenza del pallone verso ~53 km.
-- [x] **Fisica di Volo Verosimile:** polare $C_L(\alpha)$/$C_D(\alpha)$ con portanza ortogonale a `v_air` (conservazione dell'energia), spinta sub-gravitazionale (`T/W < 1`), stallo aerodinamico ad alto AoA, stallo da rarefazione `> 63.8 km`, planata engine-off e velocità terminale dipendente dalla densità.
-- [x] **Meteo, Audio & Strumentazione:** tempeste elettriche con fulmini 3D e tuono ritardato, vortici e correnti ascensionali/discensionali, audio 100% procedurale (`AudioStreamGenerator`), minimappa radar *heading-up* in ottone.
-- [x] **Restyling Steampunk & Animazioni Pilota:** ali da falco steampunk, motore `FlatpackEngine`, visiera argentata riflettente `SilverVisor`, rig articolato con postura eretta sul pad, salto dal pad (`LAUNCHING`) e atterraggio con flare/crouch (`LANDING`).
-- [ ] *(In corso)* **Ecosistema di Venere:** *wild floaters* (singoli da piccoli a colossali + branchi) e gruppi di *trawlers* bio-ingegnerizzati con attracco sulla sommità, deriva nel vento e rifornimento differenziato.
-
----
-
-## Fase 1 (Prossima Iterazione) — Immersività, Flight Feel & QoL
-
-Obiettivo: elevare la percezione del volo 3D nella foschia venusiana, il feedback sensoriale della tuta e la navigazione tattica.
-
-1. **Scie Alari & Effetti Motore:**
-   - Nastri traslucidi (*wingtip trails*) dalle punte delle ali da falco in virata/alta velocità.
-   - Sbuffi di vapore/scia calda dagli ugelli del motore `FlatpackEngine`.
-   - Vapore di decontaminazione sul pad quando la tuta rimuove `acid_wear` durante l'attracco sugli habitat.
-2. **Effetti sul Visore (Overlay HUD / Shader leggero):**
-   - Vignettatura termica rosso-arancio pulsante quando `suit_heat > 50%` (intensa sotto i 44 km).
-   - Gocce/condensa di acido solforico sui bordi del visore durante `PIOGGIA ACIDA`.
-   - Offuscamento periferico da ipossia quando `oxygen < 20%` e lampo visore sui fulmini vicini.
-3. **Navigazione & Strumentazione di Volo:**
-   - Selezione target ciclica (`Tab`) tra habitat, mandrie di trawlers e grandi floaters, evidenziato su bussola, radar e marker 3D.
-   - Indicatore di assetto / orizzonte artificiale minimale + variometro visivo (angolo di salita ottimale per evitare stallo AoA).
-4. **Menu Pausa (`Esc`) & Audio Controls:**
-   - Pannello pausa leggero con riepilogo comandi, slider volume audio procedurale (`ProceduralAudio.master_volume`), mute rapido e statistiche di sessione (quota min/max raggiunta, distanza volata, atterraggi).
+- [x] **VIRA atmosphere (40–70 km) & *The House of Styx* lore:** layered profile (temperature, pressure, density, zonal super-rotation wind, sulfuric acid rain), procedural cloud decks, 4 floating habitats (*Relais D'Aquillon*, *Causapscal-des-Profondeurs*, *Poste Saint-Laurent*, *Causapscal-des-Vents*).
+- [x] **Suit survival & safety balloon:** energy, oxygen and balloon gas consumption/resupply; death by overheating `< 44 km` and hypoxia; acid wear; emergency balloon buoyancy toward ~53 km.
+- [x] **Believable flight physics:** $C_L(\alpha)$/$C_D(\alpha)$ polar with lift orthogonal to `v_air` (energy conservation), sub-gravitational thrust (`T/W < 1`), aerodynamic stall at high AoA, rarefaction stall `> 63.8 km`, engine-off gliding and density-dependent terminal velocity.
+- [x] **Weather, audio & instruments:** electric storms with 3D lightning and delayed thunder, vortices and updrafts/downdrafts, 100% procedural audio (`AudioStreamGenerator`), brass *heading-up* radar minimap.
+- [x] **Steampunk restyling & pilot animations:** steampunk falcon wings, `FlatpackEngine` motor, reflective `SilverVisor`, articulated rig with upright stance on the pad, pad jump (`LAUNCHING`) and landing with flare/crouch (`LANDING`).
+- [ ] *(In progress)* **Venus ecosystem:** *wild floaters* (solo, from small to colossal, plus flocks) and groups of bio-engineered *trawlers* with top docking, wind drift and differentiated resupply.
 
 ---
 
-## Fase 2 — Pipeline Modelli 3D Blender (`.glb`) Generati via Codice (`bpy`)
+## Phase 1 (Next Iteration) — Immersion, Flight Feel & QoL
 
-Obiettivo: sostituire progressivamente le mesh procedurali di Godot con modelli 3D ad alta qualità **generati automaticamente in Blender via script Python (`bpy`)** (zero scultura manuale!), esportati in **glTF 2.0 (`.glb`)**, mantenendo il progetto riproducibile, testabile in `godot --headless` e con fallback procedurale pulito.
+Goal: improve the sense of 3D flight in the Venusian haze, suit sensory feedback and tactical navigation.
 
-### Architettura della Pipeline Automatica (`tools/blender/` → `godot_project/assets/models/`)
-- **Script generatori versionati:** `tools/blender/` (`build_pilot.py`, `build_habitats.py`, `build_ecosystem.py`, `common_materials.py`) + script `scripts/build-assets.sh` che lancia `blender --background --python ...` per rigenerare tutti i `.glb` in modo deterministico.
-- **Qualità visiva superiore rispetto alle primitive Godot:** uso di `bmesh`, *Subdivision Surface*, *Bevel*, *Solidify*, curve Bézier per tubazioni in rame e tentacoli organici, *Smooth Shading*, UV procedurali e materiali PBR (`Principled BSDF` → `StandardMaterial3D` in Godot 4).
-- **Verifica visiva in Code Review:** ogni script `bpy` può salvare anche preview PNG (vista ¾, profilo e dall'alto) in una cartella temporanea/preview per ispezionare visivamente silhouette, proporzioni e materiali prima dell'approvazione!
-- **Directory output:** `godot_project/assets/models/` (`pilot/`, `habitats/`, `ecosystem/`).
-- **Aggiornamento policy QA:** evolvere `test_no_external_binary_assets` per consentire `.glb`/`.gltf` solo dentro `godot_project/assets/models/` con verifiche automatiche di integrità, budget poligoni/dimensione file e assenza di dipendenze rotte (mantenendo zero file audio binari finché si usa `ProceduralAudio`).
-- **Pattern `ModelLoader` con fallback procedurale:** ogni entità (`PlayerController`, `HabitatStation`, `FloatingOrganism`) verifica `ResourceLoader.exists("res://assets/models/...")`; se il `.glb` è presente lo istanzia mantenendo intatti collider, `DockArea` e agganci di animazione; se assente usa la geometria procedurale attuale.
-- **Standard di esportazione Blender → Godot 4:**
-  - Formato: `.glb` (glTF 2.0 binary), `+Y Up`, scala `1 Blender unit = 1 metro Godot`, fronte verso `-Z` (coerente con `Vector3.FORWARD`).
-  - Materiali PBR: ottone brunito, rame ossidato, ferro rivettato, pelle scura, visiera argentata (`Metallic 0.95`, `Roughness 0.08`), membrane organiche traslucide con emissione/rim.
-  - Ambiente rilevato: Blender installato in `/snap/bin/blender` (eseguibile nativamente da Claude Code in headless `--background --python` o tramite Blender MCP in VS Code).
-
-### Ordine Prioritario di Sostituzione Modelli
-1. **Pilota + Wing-Kit Steampunk + Casco con Visiera Argentata** *(massimo impatto: sempre al centro della telecamera in 3ª persona)*:
-   - Armatura/rig Blender compatibile con `PilotAnimator` (ossa/pivot per busto, testa, spalle/braccia, anche/ginocchia/caviglie, cerniere alari) oppure `AnimationPlayer` dedicato per `STANDING`, `LAUNCHING`, `FLYING`, `LANDING`.
-2. **4 Habitat Fluttuanti Steampunk:**
-   - Modelli dedicati per *Relais D'Aquillon*, *Causapscal-des-Profondeurs* (bio-trawler imbragato), *Poste Saint-Laurent* e *Causapscal-des-Vents*, rispettando l'origine al centro del pad di atterraggio (`PAD_RADIUS = 10 m`, `DOCK_HEIGHT = 1.4 m`) e nodi separati per eliche/ingranaggi rotanti.
-3. **Wild Floaters & Trawlers:**
-   - 2–3 varianti organiche scolpite (piccolo, medio, leviatano) + modello trawler bio-industriale con imbragatura in ottone, anello di attracco sommitale e tentacoli animati via vertex shader/armatura.
+1. **Wing trails & engine effects:**
+   - Translucent ribbons (*wingtip trails*) from the falcon wing tips in turns and at high speed.
+   - Puffs of steam/hot exhaust from the `FlatpackEngine` nozzles.
+   - Decontamination steam on the pad while the suit clears `acid_wear` when docked at habitats.
+2. **Visor effects (HUD overlay / light shader):**
+   - Pulsing red-orange heat vignette when `suit_heat > 50%` (strong below 44 km).
+   - Sulfuric acid drops/condensation on the visor edges during `ACID RAIN`.
+   - Peripheral blur from hypoxia when `oxygen < 20%`, and a visor flash on nearby lightning.
+3. **Navigation & flight instruments:**
+   - Cyclic target selection (`Tab`) among habitats, trawler herds and large floaters, highlighted on compass, radar and 3D marker.
+   - Minimal attitude indicator / artificial horizon + visual variometer (best climb angle to avoid AoA stall).
+4. **Pause menu (`Esc`) & audio controls:**
+   - Light pause panel with controls summary, procedural audio volume slider (`ProceduralAudio.master_volume`), quick mute and session statistics (min/max altitude reached, distance flown, landings).
 
 ---
 
-## Fase 3 — Core Gameplay Loop: Contratti, Raccolta & Progressione
+## Phase 2 — Blender 3D Model Pipeline (`.glb`) Generated from Code (`bpy`)
 
-Obiettivo: trasformare il simulatore in un ciclo di gioco completo fedele alla sopravvivenza economica della famiglia D'Aquillon.
+Goal: progressively replace Godot's procedural meshes with high-quality 3D models **generated automatically in Blender via Python scripts (`bpy`)** (no manual sculpting), exported as **glTF 2.0 (`.glb`)**, while keeping the project reproducible, testable in `godot --headless` and with a clean procedural fallback.
 
-1. **Contratti sugli Habitat:**
-   - Bacheca missioni rapida da attraccato (raccolta campioni biologici da *wild floaters* sotto i 49 km, prelievo dai *trawlers*, consegne urgenti a *Causapscal-des-Vents*, scansioni ai margini dei vortici elettrici).
-2. **Interazione sul Campo (tasto `E` da posato):**
-   - Raccolta campioni biologici/minerali da floaters e trawlers.
-   - Piazzamento di **radiofari (beacon)** sui *wild floaters* solitari per mapparli permanentemente sul radar e ottenere crediti.
-3. **Peso del Carico (*Cargo Mass*):**
-   - Il carico raccolto incide sul peso in `FlightPhysics`, rendendo tattica la risalita dalle Profondità e valorizzando le colonne ascensionali (*updraft*).
-4. **Economia, Upgrade & Salvataggio:**
-   - Ripagamento progressivo del debito coloniale + upgrade di tuta/wing-kit (scudo termico per quote più basse, rivestimento anti-acido, batteria/O₂, portata radar, efficienza flatpack in quota).
-   - Salvataggio persistente leggero in `user://save.json`.
+### Automated pipeline architecture (`tools/blender/` → `godot_project/assets/models/`)
+- **Versioned generator scripts:** `tools/blender/` (`build_pilot.py`, `build_habitats.py`, `build_ecosystem.py`, `common_materials.py`) + a `scripts/build-assets.sh` script that runs `blender --background --python ...` to regenerate all `.glb` files deterministically.
+- **Better visual quality than Godot primitives:** `bmesh`, *Subdivision Surface*, *Bevel*, *Solidify*, Bézier curves for copper piping and organic tentacles, *Smooth Shading*, procedural UVs and PBR materials (`Principled BSDF` → `StandardMaterial3D` in Godot 4).
+- **Visual check in code review:** each `bpy` script can also save PNG previews (¾, side and top views) to a temporary preview folder, to inspect silhouette, proportions and materials before approval.
+- **Output directory:** `godot_project/assets/models/` (`pilot/`, `habitats/`, `ecosystem/`).
+- **QA policy update:** evolve `test_no_external_binary_assets` to allow `.glb`/`.gltf` only inside `godot_project/assets/models/`, with automatic checks for integrity, polygon/file-size budget and no broken dependencies (still no binary audio files while `ProceduralAudio` is used).
+- **`ModelLoader` pattern with procedural fallback:** each entity (`PlayerController`, `HabitatStation`, `FloatingOrganism`) checks `ResourceLoader.exists("res://assets/models/...")`; if the `.glb` exists it is instanced, keeping colliders, `DockArea` and animation hooks intact; otherwise the current procedural geometry is used.
+- **Blender → Godot 4 export standard:**
+  - Format: `.glb` (glTF 2.0 binary), `+Y Up`, scale `1 Blender unit = 1 Godot meter`, facing `-Z` (consistent with `Vector3.FORWARD`).
+  - PBR materials: burnished brass, oxidized copper, riveted iron, dark leather, silver visor (`Metallic 0.95`, `Roughness 0.08`), translucent organic membranes with emission/rim.
+  - Detected environment: Blender installed at `/snap/bin/blender` (runnable headless with `--background --python`, or through Blender MCP in VS Code).
+
+### Model replacement priority
+1. **Pilot + steampunk wing-kit + helmet with silver visor** *(highest impact: always at the center of the third-person camera)*:
+   - Blender armature/rig compatible with `PilotAnimator` (bones/pivots for torso, head, shoulders/arms, hips/knees/ankles, wing hinges) or a dedicated `AnimationPlayer` for `STANDING`, `LAUNCHING`, `FLYING`, `LANDING`.
+2. **4 steampunk floating habitats:**
+   - Dedicated models for *Relais D'Aquillon*, *Causapscal-des-Profondeurs* (harnessed bio-trawler), *Poste Saint-Laurent* and *Causapscal-des-Vents*, with the origin at the center of the landing pad (`PAD_RADIUS = 10 m`, `DOCK_HEIGHT = 1.4 m`) and separate nodes for rotating propellers/gears.
+3. **Wild floaters & trawlers:**
+   - 2–3 sculpted organic variants (small, medium, leviathan) + a bio-industrial trawler model with brass harness, top docking ring and tentacles animated by vertex shader/armature.
 
 ---
 
-## Fase 4 — Mondo Vivo & Misteri di *The House of Styx*
+## Phase 3 — Core Gameplay Loop: Contracts, Gathering & Progression
 
-1. **L'Anomalia delle Profondità (`~43–44.5 km`):** obiettivo narrativo ad alto rischio nella zona termica letale (picchiata di scansione + fuga d'emergenza col pallone di sicurezza).
-2. **Traffico Aereo NPC:** dirigibili cargo de *La Colonie* e altri *coureurs des vents* visibili in volo con luci di navigazione nella foschia.
-3. **Tempeste Mobili & Illuminazione Dinamica:** deriva lenta delle celle temporalesche col vento zonale e bagliori elettrici dal basso sotto le coltri nuvolose.
+Goal: turn the simulator into a complete gameplay loop, true to the economic survival of the D'Aquillon family.
+
+1. **Habitat contracts:**
+   - Quick mission board while docked (biological samples from *wild floaters* below 49 km, harvests from *trawlers*, urgent deliveries to *Causapscal-des-Vents*, scans at the edge of electric vortices).
+2. **Field interaction (`E` key while perched):**
+   - Collecting biological/mineral samples from floaters and trawlers.
+   - Placing **radio beacons** on lone *wild floaters* to map them permanently on the radar and earn credits.
+3. **Cargo mass:**
+   - Collected cargo adds weight in `FlightPhysics`, making the climb out of the Deeps tactical and giving value to updrafts.
+4. **Economy, upgrades & saving:**
+   - Gradual repayment of the colonial debt + suit/wing-kit upgrades (heat shield for lower altitudes, anti-acid coating, battery/O₂, radar range, flatpack efficiency at altitude).
+   - Light persistent save in `user://save.json`.
+
+---
+
+## Phase 4 — Living World & Mysteries of *The House of Styx*
+
+1. **The Anomaly of the Deeps (`~43–44.5 km`):** high-risk story goal in the lethal heat zone (scanning dive + emergency escape with the safety balloon).
+2. **NPC air traffic:** cargo airships of *La Colonie* and other *coureurs des vents* visible in flight with navigation lights in the haze.
+3. **Moving storms & dynamic lighting:** slow drift of storm cells with the zonal wind and electric glows from below the cloud decks.

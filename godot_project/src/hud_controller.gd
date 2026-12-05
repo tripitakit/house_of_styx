@@ -25,17 +25,17 @@ const MARKER_OUTLINE_COLOR: Color = Color(0.0, 0.0, 0.0, 0.55)
 const MARKER_LINE_SPACING: int = -4
 
 const ZONE_LABELS: Dictionary = {
-	"LETHAL_HEAT": "CALORE LETALE",
-	"DEEPS": "LE PROFONDITA'",
-	"TEMPERATE": "FASCIA TEMPERATA",
-	"HIGH_COLONY": "LA COLONIE (ALTA QUOTA)",
-	"RAREFACTION": "RAREFAZIONE",
+	"LETHAL_HEAT": "LETHAL HEAT",
+	"DEEPS": "THE DEEPS",
+	"TEMPERATE": "TEMPERATE BAND",
+	"HIGH_COLONY": "LA COLONIE (HIGH ALTITUDE)",
+	"RAREFACTION": "RAREFACTION",
 }
 
 const DEATH_TEXT: Dictionary = {
-	"OVERHEAT": "SURRISCALDAMENTO\nLa tuta non riesce piu' a dissipare il calore delle profondita'.",
-	"HYPOXIA": "IPOSSIA\nOssigeno della tuta esaurito.",
-	"IMPACT": "IMPATTO STRUTTURALE\nCollisione violenta: cedimento della tuta pressurizzata.",
+	"OVERHEAT": "OVERHEATING\nThe suit can no longer shed the heat of the deeps.",
+	"HYPOXIA": "HYPOXIA\nSuit oxygen depleted.",
+	"IMPACT": "STRUCTURAL IMPACT\nViolent collision: pressure suit failure.",
 }
 
 var player: Node3D
@@ -196,7 +196,7 @@ func _update_target_label(data: Dictionary) -> void:
 	var delta_km := t_alt - alt_now
 	var arrow := RadarMinimapScript.altitude_glyph(delta_km)
 	var heading := float(data.get("heading_deg", 0.0))
-	_target_label.text = "TARGET: %s | %.0f m | %+.1f km %s | ore %d" % [
+	_target_label.text = "TARGET: %s | %.0f m | %+.1f km %s | %d o'clock" % [
 		_target_name(target), p.distance_to(tp), delta_km, arrow, clock_direction(heading, p, tp)]
 
 
@@ -224,9 +224,9 @@ func show_message(text: String, color: Color = Color.WHITE) -> void:
 
 
 func show_game_over(cause: String, station_name: String) -> void:
-	var text: String = DEATH_TEXT.get(cause, "MORTE: %s" % cause)
-	var where := station_name if not station_name.is_empty() else "ultimo habitat"
-	_game_over_label.text = "SEI MORTO: %s\n\nPremi [R] per rinascere a %s con risorse al 100%%" % [text, where]
+	var text: String = DEATH_TEXT.get(cause, "DEATH: %s" % cause)
+	var where := station_name if not station_name.is_empty() else "last habitat"
+	_game_over_label.text = "YOU DIED: %s\n\nPress [R] to respawn at %s with full resources" % [text, where]
 	_game_over.visible = true
 
 
@@ -258,44 +258,44 @@ func _update_alarms(data: Dictionary) -> void:
 		var station_name := str(data.get("station_name", ""))
 		match str(data.get("docked_kind", "")):
 			"wild_floater":
-				alarms.append("POSATO SU %s (O2 + Gas | no energia) [SPAZIO/F per saltare]" % station_name)
+				alarms.append("PERCHED ON %s (O2 + gas | no energy) [SPACE/F to jump]" % station_name)
 			"trawler":
-				alarms.append("ATTRACCATO SU TRAWLER %s (rifornimento) [SPAZIO/F per saltare]" % station_name)
+				alarms.append("DOCKED ON TRAWLER %s (resupply) [SPACE/F to jump]" % station_name)
 			_:
-				alarms.append("ATTRACCATO - %s (rifornimento) [SPAZIO/F per decollare]" % station_name)
+				alarms.append("DOCKED - %s (resupply) [SPACE/F to take off]" % station_name)
 	if bool(data.get("stalled", false)):
-		alarms.append("STALLO RAREFAZIONE - scendere di quota")
+		alarms.append("RAREFACTION STALL - descend")
 	elif state == STATE_FLYING and bool(data.get("is_stalled_aoa", false)):
-		alarms.append("STALLO AERODINAMICO - abbassa il muso")
+		alarms.append("AERODYNAMIC STALL - lower the nose")
 	if bool(data.get("overheat_warning", false)) or str(atmo.get("zone_name", "")) == "LETHAL_HEAT":
-		alarms.append("SURRISCALDAMENTO - calore tuta %.0f%%" % float(data.get("suit_heat", 0.0)))
+		alarms.append("OVERHEATING - suit heat %.0f%%" % float(data.get("suit_heat", 0.0)))
 	if float(atmo.get("acid_intensity", 0.0)) > 0.5 and state == STATE_FLYING:
-		alarms.append("PIOGGIA ACIDA")
+		alarms.append("ACID RAIN")
 	if bool(data.get("balloon_active", false)):
-		alarms.append("PALLONE ATTIVO")
+		alarms.append("BALLOON ACTIVE")
 	if state == STATE_FLYING:
 		if bool(data.get("in_storm", false)) or float(data.get("storm_intensity", 0.0)) >= 0.5:
-			alarms.append("TEMPESTA ELETTRICA")
+			alarms.append("ELECTRIC STORM")
 		if bool(data.get("in_vortex", false)):
-			alarms.append("VORTICE - vento rotante %.0f m/s" % float(data.get("swirl_ms", 0.0)))
+			alarms.append("VORTEX - rotating wind %.0f m/s" % float(data.get("swirl_ms", 0.0)))
 		var updraft := float(data.get("updraft_ms", 0.0))
 		if updraft > 3.0:
-			alarms.append("CORRENTE ASCENSIONALE +%.0f m/s" % updraft)
+			alarms.append("UPDRAFT +%.0f m/s" % updraft)
 		elif updraft < -3.0:
-			alarms.append("CORRENTE DISCENSIONALE %.0f m/s" % updraft)
+			alarms.append("DOWNDRAFT %.0f m/s" % updraft)
 	if float(data.get("oxygen", 100.0)) < 20.0 and state == STATE_FLYING:
-		alarms.append("OSSIGENO BASSO")
+		alarms.append("LOW OXYGEN")
 	if float(data.get("energy", 100.0)) <= 0.0 and state == STATE_FLYING:
-		alarms.append("BATTERIA ESAURITA - motore e raffreddamento spenti")
+		alarms.append("BATTERY DEPLETED - engine and cooling off")
 	if state == STATE_FLYING and not str(data.get("pad_zone_name", "")).is_empty():
 		var zone_name := str(data.get("pad_zone_name", ""))
 		match str(data.get("pad_zone_kind", "")):
 			"wild_floater":
-				alarms.append("CORONA DI %s - rallenta sotto 18 m/s o premi F per posarti (O2 + gas, no energia)" % zone_name)
+				alarms.append("CROWN OF %s - slow below 18 m/s or press F to perch (O2 + gas, no energy)" % zone_name)
 			"trawler":
-				alarms.append("ANELLO TRAWLER %s - rallenta sotto 18 m/s o premi F" % zone_name)
+				alarms.append("TRAWLER RING %s - slow below 18 m/s or press F" % zone_name)
 			_:
-				alarms.append("ZONA PAD %s - rallenta sotto 18 m/s o premi F" % zone_name)
+				alarms.append("PAD ZONE %s - slow below 18 m/s or press F" % zone_name)
 	_alarm_label.text = "\n".join(alarms)
 
 
@@ -449,7 +449,7 @@ func _build() -> void:
 
 	_hint_label = _make_label(13, Color(1.0, 1.0, 1.0, 0.75))
 	_hint_label.name = "HintLabel"
-	_hint_label.text = "W/S beccheggio  A/D rollio  SHIFT spinta  B pallone  SPAZIO/F attracco/decollo  R rinascita  TAB target  ESC pausa\nScendi sotto 44 km = surriscaldamento | Sopra ~64 km = stallo da rarefazione"
+	_hint_label.text = "W/S pitch  A/D roll  SHIFT thrust  B balloon  SPACE/F dock/take off  R respawn  TAB target  ESC pause\nBelow 44 km = overheating | Above ~64 km = rarefaction stall"
 	_root.add_child(_hint_label)
 	_place(_hint_label, Control.PRESET_BOTTOM_LEFT, 16.0, -52.0, 900.0, -12.0)
 
@@ -513,7 +513,7 @@ func _make_label(font_size: int, color: Color) -> Label:
 
 
 func _compass_strip(heading: float) -> String:
-	var marks := ["N", "NE", "E", "SE", "S", "SO", "O", "NO"]
+	var marks := ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
 	var idx := int(round(heading / 45.0)) % 8
 	var left: String = marks[(idx + 7) % 8]
 	var right: String = marks[(idx + 1) % 8]
@@ -523,7 +523,7 @@ func _compass_strip(heading: float) -> String:
 func _cardinal(heading: float) -> String:
 	# Il vento di super-rotazione soffia verso +X (Est).
 	if heading >= 45.0 and heading < 135.0:
-		return "(sottovento)"
+		return "(downwind)"
 	if heading >= 225.0 and heading < 315.0:
-		return "(controvento)"
-	return "(vento al traverso)"
+		return "(upwind)"
+	return "(crosswind)"

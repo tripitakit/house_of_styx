@@ -1070,9 +1070,9 @@ func _test_pause_menu_unit() -> void:
 	menu.volume_slider.value_changed.emit(0.65)
 	_approx(float(audio.get("master_volume")), 0.65, 0.0001, "slider -> master_volume")
 	menu.mute_button.pressed.emit()
-	_check(not bool(audio.get("enabled")) and menu.mute_button.text == "Audio: MUTO", "pulsante muto")
+	_check(not bool(audio.get("enabled")) and menu.mute_button.text == "Audio: MUTED", "pulsante muto")
 	menu.mute_button.pressed.emit()
-	_check(bool(audio.get("enabled")) and menu.mute_button.text == "Audio: ATTIVO", "pulsante audio attivo")
+	_check(bool(audio.get("enabled")) and menu.mute_button.text == "Audio: ON", "pulsante audio attivo")
 	# Statistiche.
 	menu.record_telemetry({"state": 0, "alt_km": 52.0, "position": Vector3(0, 480, 0)}, 0.1)
 	menu.record_telemetry({"state": 1, "alt_km": 52.5, "position": Vector3(0, 480, 0)}, 0.5)
@@ -1180,19 +1180,19 @@ func _test_hud_aoa_and_stall_alarm() -> void:
 	_check(bool(dash.get("is_stalled_aoa")), "stallo AoA sul cruscotto")
 	hud.call("_update_alarms", base)
 	var alarm: Label = hud.get("_alarm_label")
-	_check(alarm.text.contains("STALLO AERODINAMICO - abbassa il muso"), "allarme stallo aerodinamico")
+	_check(alarm.text.contains("AERODYNAMIC STALL - lower the nose"), "allarme stallo aerodinamico")
 	var rare := base.duplicate()
 	rare["stalled"] = true
 	hud.call("_update_alarms", rare)
-	_check(not alarm.text.contains("STALLO AERODINAMICO") and alarm.text.contains("STALLO RAREFAZIONE"), "in rarefazione solo l'allarme di rarefazione")
+	_check(not alarm.text.contains("AERODYNAMIC STALL") and alarm.text.contains("RAREFACTION STALL"), "in rarefazione solo l'allarme di rarefazione")
 	var docked := base.duplicate()
 	docked["state"] = 0
 	hud.call("_update_alarms", docked)
-	_check(not alarm.text.contains("STALLO AERODINAMICO"), "nessun allarme di stallo da attraccato")
+	_check(not alarm.text.contains("AERODYNAMIC STALL"), "nessun allarme di stallo da attraccato")
 	var calm := base.duplicate()
 	calm["is_stalled_aoa"] = false
 	hud.call("_update_alarms", calm)
-	_check(not alarm.text.contains("STALLO AERODINAMICO"), "nessun allarme senza stallo")
+	_check(not alarm.text.contains("AERODYNAMIC STALL"), "nessun allarme senza stallo")
 	dash.call("update_from_telemetry", {"state": 1, "atmo": {}})
 
 
@@ -1530,7 +1530,7 @@ func _test_scene_weather_audio_radar() -> void:
 			for key in ["updraft_ms", "swirl_ms", "storm_intensity", "in_storm", "in_vortex", "weather_cell_kind", "flash_intensity", "density_factor"]:
 				_check((captured[0] as Dictionary).has(key), "telemetria meteo: %s" % key)
 	var hud_src := (HudControllerScript as Script).source_code
-	for alarm in ["TEMPESTA ELETTRICA", "VORTICE", "CORRENTE ASCENSIONALE", "CORRENTE DISCENSIONALE"]:
+	for alarm in ["ELECTRIC STORM", "VORTEX", "UPDRAFT", "DOWNDRAFT"]:
 		_check(hud_src.contains(alarm), "allarme %s" % alarm)
 
 
@@ -2192,30 +2192,30 @@ func _test_ecosystem_radar_hud() -> void:
 	_check((radar.last_organism_blips as Array).is_empty(), "firma retrocompatibile senza organismi")
 	hud.call("_update_radar", {"position": Vector3(0.0, 480.0, 0.0), "heading_deg": 0.0, "atmo": {}})
 	var alarm: Label = hud.get("_alarm_label")
-	var base := {"state": 0, "atmo": {}, "station_name": "Floater Leviatano"}
+	var base := {"state": 0, "atmo": {}, "station_name": "Leviathan Floater"}
 	var wf := base.duplicate()
 	wf["docked_kind"] = "wild_floater"
 	hud.call("_update_alarms", wf)
-	_check(alarm.text.contains("POSATO SU Floater Leviatano (O2 + Gas | no energia) [SPAZIO/F per saltare]"), "avviso posa su wild floater")
+	_check(alarm.text.contains("PERCHED ON Leviathan Floater (O2 + gas | no energy) [SPACE/F to jump]"), "avviso posa su wild floater")
 	var tr := base.duplicate()
 	tr["docked_kind"] = "trawler"
-	tr["station_name"] = "Mandria D'Aquillon 1"
+	tr["station_name"] = "D'Aquillon Herd 1"
 	hud.call("_update_alarms", tr)
-	_check(alarm.text.contains("ATTRACCATO SU TRAWLER Mandria D'Aquillon 1 (rifornimento) [SPAZIO/F per saltare]"), "avviso attracco su trawler")
+	_check(alarm.text.contains("DOCKED ON TRAWLER D'Aquillon Herd 1 (resupply) [SPACE/F to jump]"), "avviso attracco su trawler")
 	var hb := base.duplicate()
 	hb["docked_kind"] = "habitat"
 	hb["station_name"] = "Relais D'Aquillon"
 	hud.call("_update_alarms", hb)
-	_check(alarm.text.contains("ATTRACCATO - Relais D'Aquillon (rifornimento) [SPAZIO/F per decollare]"), "avviso habitat invariato")
-	var fly := {"state": 1, "atmo": {}, "pad_zone_name": "Branco del Solfo 1", "pad_zone_kind": "wild_floater"}
+	_check(alarm.text.contains("DOCKED - Relais D'Aquillon (resupply) [SPACE/F to take off]"), "avviso habitat invariato")
+	var fly := {"state": 1, "atmo": {}, "pad_zone_name": "Sulphur Flock 1", "pad_zone_kind": "wild_floater"}
 	hud.call("_update_alarms", fly)
-	_check(alarm.text.contains("CORONA DI Branco del Solfo 1") and alarm.text.contains("no energia"), "avvicinamento a un wild floater")
+	_check(alarm.text.contains("CROWN OF Sulphur Flock 1") and alarm.text.contains("no energy"), "avvicinamento a un wild floater")
 	fly["pad_zone_kind"] = "trawler"
 	hud.call("_update_alarms", fly)
-	_check(alarm.text.contains("ANELLO TRAWLER Branco del Solfo 1"), "avvicinamento a un trawler")
+	_check(alarm.text.contains("TRAWLER RING Sulphur Flock 1"), "avvicinamento a un trawler")
 	fly["pad_zone_kind"] = "habitat"
 	hud.call("_update_alarms", fly)
-	_check(alarm.text.contains("ZONA PAD Branco del Solfo 1"), "avvicinamento a un habitat invariato")
+	_check(alarm.text.contains("PAD ZONE Sulphur Flock 1"), "avvicinamento a un habitat invariato")
 	# Gli avvisi piu' lunghi restano dentro il viewport.
 	var root_ctrl := hud.get_node_or_null("HudRoot") as Control
 	if root_ctrl != null:
@@ -2333,7 +2333,7 @@ func _test_hud_phase1_layout() -> void:
 	for gone in ["TelemetryPanel", "BarsPanel", "FlightInstruments"]:
 		_check(root_ctrl.get_node_or_null(gone) == null, "niente %s separato" % gone)
 	var hint := root_ctrl.get_node_or_null("HintLabel") as Label
-	_check(hint.text.contains("TAB target") and hint.text.contains("ESC pausa"), "aiuto con TAB e ESC")
+	_check(hint.text.contains("TAB target") and hint.text.contains("ESC pause"), "aiuto con TAB e ESC")
 	_check(hint.get_combined_minimum_size().x <= hint.offset_right - hint.offset_left, "riga di aiuto dentro la sua area (%.0f px)" % hint.get_combined_minimum_size().x)
 	# Strumenti alimentati dalla telemetria reale.
 	var player := _scene.get_node_or_null("Player")
@@ -2447,7 +2447,7 @@ func _test_pause_menu_scene() -> void:
 	_check(int(menu.stats["landings_habitat"]) >= 1, "atterraggi su habitat contati")
 	# Pausa reale dell'albero e ripresa.
 	_check(menu.toggle_paused() and paused and menu.visible, "ESC: gioco in pausa")
-	_check((menu.stats_label as Label).text.contains("STATISTICHE DI SESSIONE"), "statistiche nel menu")
+	_check((menu.stats_label as Label).text.contains("SESSION STATISTICS"), "statistiche nel menu")
 	var resumed := [false]
 	var cb := func() -> void: resumed[0] = true
 	menu.resume_requested.connect(cb)
@@ -2607,7 +2607,7 @@ func _test_suit_gauges() -> void:
 		ids.append(sp["id"])
 		labels.append(sp["label"])
 	_check(ids == ["energy", "oxygen", "suit_heat", "acid_wear"], "ordine dei quadranti")
-	_check(labels == ["ENERGIA", "OSSIGENO", "CALORE TUTA", "USURA ACIDO"], "etichette dei quadranti")
+	_check(labels == ["ENERGY", "OXYGEN", "SUIT HEAT", "ACID WEAR"], "etichette dei quadranti")
 	var centers := [Vector2(84, 332), Vector2(236, 332), Vector2(84, 414), Vector2(236, 414)]
 	var panel := Rect2(Vector2.ZERO, D.DASHBOARD_SIZE)
 	var rects: Array[Rect2] = []
@@ -2649,11 +2649,11 @@ func _test_suit_gauges() -> void:
 		var col: Color = dash.suit_gauge_specs()[c[1]]["color"]
 		_check(col == c[2], "colore %s con %s" % [specs[c[1]]["id"], c[0]])
 	# Targa del pallone.
-	_check(D.balloon_status_text(60.0, 15.0) == "PALLONE: ATTIVO +15% O2", "targa: pallone attivo")
-	_check(D.balloon_status_text(60.0, 0.0) == "PALLONE: PRONTO", "targa: pronto")
-	_check(D.balloon_status_text(10.0, 0.0) == "PALLONE: O2 SCARSO", "targa: O2 scarso")
-	_check(D.balloon_status_text(16.0, 0.0) == "PALLONE: PRONTO", "targa: soglia 16%")
-	_check(D.balloon_status_text(NAN, NAN) == "PALLONE: O2 SCARSO", "targa: valori NaN")
+	_check(D.balloon_status_text(60.0, 15.0) == "BALLOON: ACTIVE +15% O2", "targa: pallone attivo")
+	_check(D.balloon_status_text(60.0, 0.0) == "BALLOON: READY", "targa: pronto")
+	_check(D.balloon_status_text(10.0, 0.0) == "BALLOON: LOW O2", "targa: O2 scarso")
+	_check(D.balloon_status_text(16.0, 0.0) == "BALLOON: READY", "targa: soglia 16%")
+	_check(D.balloon_status_text(NAN, NAN) == "BALLOON: LOW O2", "targa: valori NaN")
 	dash.free()
 
 
@@ -3290,7 +3290,7 @@ func _test_suit_apply_impact() -> void:
 	suit.kill(S.Status.IMPACT)
 	_check(suit.status == S.Status.IMPACT and suit.acid_wear == 100.0, "kill(IMPACT)")
 	var hud_text: String = HudControllerScript.DEATH_TEXT.get("IMPACT", "")
-	_check(hud_text.begins_with("IMPATTO STRUTTURALE"), "testo di morte IMPACT")
+	_check(hud_text.begins_with("STRUCTURAL IMPACT"), "testo di morte IMPACT")
 
 
 func _test_audio_impact() -> void:

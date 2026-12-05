@@ -109,7 +109,7 @@
       ],
       "style": "frontier_aerostat",
       "is_spawn": true,
-      "description": "Avamposto familiare dei coureurs des vents nella fascia temperata (~1 bar)."
+      "description": "Family outpost of the coureurs des vents in the temperate band (~1 bar)."
     },
     {
       "id": "causapscal_profondeurs",
@@ -121,7 +121,7 @@
       ],
       "style": "bio_trawler",
       "is_spawn": false,
-      "description": "Aerostato biologico della famiglia D'Aquillon nelle profondita' calde e acide."
+      "description": "Biological aerostat of the D'Aquillon family in the hot, acidic deeps."
     },
     {
       "id": "poste_saint_laurent",
@@ -133,7 +133,7 @@
       ],
       "style": "colony_relay",
       "is_spawn": false,
-      "description": "Stazione eolica/solare intermedia de La Colonie."
+      "description": "Mid-altitude wind/solar station of La Colonie."
     },
     {
       "id": "causapscal_vents",
@@ -145,7 +145,7 @@
       ],
       "style": "colony_aerostat",
       "is_spawn": false,
-      "description": "Grande aerostato amministrativo superiore vicino al limite di rarefazione."
+      "description": "Large upper administrative aerostat near the rarefaction limit."
     },
     {
       "id": "tour_daquillon_est",
@@ -157,7 +157,7 @@
       ],
       "style": "frontier_aerostat",
       "is_spawn": false,
-      "description": "Torre di vedetta dei coureurs des vents sulla rotta orientale d'alta quota."
+      "description": "Lookout tower of the coureurs des vents on the eastern high-altitude route."
     },
     {
       "id": "bastion_saint_exupery",
@@ -169,7 +169,7 @@
       ],
       "style": "colony_aerostat",
       "is_spawn": false,
-      "description": "Bastione aerostatico de La Colonie sul margine occidentale del corridoio."
+      "description": "Aerostat bastion of La Colonie on the western edge of the corridor."
     },
     {
       "id": "citadelle_boreale",
@@ -181,7 +181,7 @@
       ],
       "style": "colony_aerostat",
       "is_spawn": false,
-      "description": "Cittadella settentrionale nell'aria fredda e limpida sopra le nubi."
+      "description": "Northern citadel in the cold, clear air above the clouds."
     },
     {
       "id": "belvedere_zenith",
@@ -193,7 +193,7 @@
       ],
       "style": "colony_relay",
       "is_spawn": false,
-      "description": "Stazione relay al limite della rarefazione: vista sullo strato superiore."
+      "description": "Relay station at the rarefaction limit, overlooking the upper layer."
     },
     {
       "id": "observatoire_montreal",
@@ -205,7 +205,7 @@
       ],
       "style": "colony_relay",
       "is_spawn": false,
-      "description": "Osservatorio astronomico, l'habitat piu' alto dell'arcipelago."
+      "description": "Astronomical observatory, the highest habitat in the archipelago."
     },
     {
       "id": "plateforme_gaspe",
@@ -217,7 +217,7 @@
       ],
       "style": "colony_relay",
       "is_spawn": false,
-      "description": "Piattaforma eolica meridionale nella fascia temperata."
+      "description": "Southern wind platform in the temperate band."
     }
   ],
   "weather_cells": [
@@ -234,7 +234,7 @@
       "vertical_ms": -6.5,
       "swirl_ms": 14.0,
       "lightning_rate": 0.45,
-      "description": "Maelstrom elettrico discendente nelle Profondita': trascina verso il calore."
+      "description": "Descending electric maelstrom in the Deeps: drags you toward the heat."
     },
     {
       "id": "aquillon_cyclone",
@@ -249,7 +249,7 @@
       "vertical_ms": 6.0,
       "swirl_ms": 12.0,
       "lightning_rate": 0.38,
-      "description": "Ciclone temporalesco ascendente tra le nubi di acido solforico."
+      "description": "Rising thunderstorm cyclone in the sulfuric acid clouds."
     },
     {
       "id": "colonne_thermique_nord",
@@ -264,7 +264,7 @@
       "vertical_ms": 10.5,
       "swirl_ms": 2.0,
       "lightning_rate": 0.0,
-      "description": "Colonna termica sulla rotta verso Causapscal-des-Vents: salita gratuita."
+      "description": "Thermal column on the route to Causapscal-des-Vents: free climb."
     },
     {
       "id": "colonne_thermique_ouest",
@@ -279,7 +279,7 @@
       "vertical_ms": 9.0,
       "swirl_ms": 3.0,
       "lightning_rate": 0.0,
-      "description": "Colonna termica verso Poste Saint-Laurent."
+      "description": "Thermal column toward Poste Saint-Laurent."
     },
     {
       "id": "chute_des_profondeurs",
@@ -294,7 +294,7 @@
       "vertical_ms": -10.0,
       "swirl_ms": 4.0,
       "lightning_rate": 0.1,
-      "description": "Corrente discensionale pericolosa che spinge verso la zona termica letale."
+      "description": "Dangerous downdraft pushing toward the lethal heat zone."
     },
     {
       "id": "colonne_thermique_est",
@@ -309,7 +309,7 @@
       "vertical_ms": 11.0,
       "swirl_ms": 2.0,
       "lightning_rate": 0.0,
-      "description": "Colonna termica sulla rotta d'alta quota orientale."
+      "description": "Thermal column on the eastern high-altitude route."
     },
     {
       "id": "colonne_thermique_nord_ouest",
@@ -324,7 +324,7 @@
       "vertical_ms": 11.0,
       "swirl_ms": 2.0,
       "lightning_rate": 0.0,
-      "description": "Colonna termica verso gli osservatori nord-occidentali."
+      "description": "Thermal column toward the north-western observatories."
     },
     {
       "id": "vortex_meridional",
@@ -339,7 +339,7 @@
       "vertical_ms": 7.0,
       "swirl_ms": 14.5,
       "lightning_rate": 0.42,
-      "description": "Tempesta australe ascendente nelle profondita' calde."
+      "description": "Rising southern storm in the hot deeps."
     },
     {
       "id": "abime_oriental",
@@ -354,14 +354,14 @@
       "vertical_ms": -10.0,
       "swirl_ms": 4.0,
       "lightning_rate": 0.12,
-      "description": "Discendenza orientale che trascina verso la zona termica."
+      "description": "Eastern downdraft dragging toward the heat zone."
     }
   ],
   "ecosystem": {
     "solo_floaters": [
       {
         "id": "floater_leviathan_styx",
-        "name": "Floater Leviatano",
+        "name": "Leviathan Floater",
         "alt_km": 53.2,
         "pos_xz": [
           85.0,
@@ -373,7 +373,7 @@
       },
       {
         "id": "floater_solitaire_haut",
-        "name": "Floater Solitario",
+        "name": "Lone Floater",
         "alt_km": 57.5,
         "pos_xz": [
           -190.0,
@@ -385,7 +385,7 @@
       },
       {
         "id": "floater_jeune_errant",
-        "name": "Piccolo Floater Errante",
+        "name": "Young Wandering Floater",
         "alt_km": 51.2,
         "pos_xz": [
           -95.0,
@@ -397,7 +397,7 @@
       },
       {
         "id": "floater_titane_nord",
-        "name": "Floater Titano del Nord",
+        "name": "Northern Titan Floater",
         "alt_km": 59.0,
         "pos_xz": [
           420.0,
@@ -409,7 +409,7 @@
       },
       {
         "id": "floater_ombre_ouest",
-        "name": "Floater Ombra dell'Ovest",
+        "name": "Western Shadow Floater",
         "alt_km": 55.4,
         "pos_xz": [
           -980.0,
@@ -421,7 +421,7 @@
       },
       {
         "id": "floater_derive_sud",
-        "name": "Floater della Deriva Australe",
+        "name": "Southern Drift Floater",
         "alt_km": 52.6,
         "pos_xz": [
           -320.0,
@@ -433,7 +433,7 @@
       },
       {
         "id": "floater_zephir_haut",
-        "name": "Floater Zefiro d'Alta Quota",
+        "name": "High Zephyr Floater",
         "alt_km": 60.2,
         "pos_xz": [
           -620.0,
@@ -447,7 +447,7 @@
     "floater_flocks": [
       {
         "id": "flock_brume_doree",
-        "name": "Branco Brume Dorée",
+        "name": "Brume Dorée Flock",
         "alt_km": 54.0,
         "center_xz": [
           -180.0,
@@ -500,7 +500,7 @@
       },
       {
         "id": "flock_soufre_profond",
-        "name": "Branco del Solfo",
+        "name": "Sulphur Flock",
         "alt_km": 49.2,
         "center_xz": [
           190.0,
@@ -545,7 +545,7 @@
       },
       {
         "id": "flock_couronne_haute",
-        "name": "Branco della Corona Alta",
+        "name": "High Crown Flock",
         "alt_km": 58.2,
         "center_xz": [
           640.0,
@@ -590,7 +590,7 @@
       },
       {
         "id": "flock_ouest_vent",
-        "name": "Branco del Vento d'Ovest",
+        "name": "West Wind Flock",
         "alt_km": 53.6,
         "center_xz": [
           -1150.0,
@@ -635,7 +635,7 @@
       },
       {
         "id": "flock_crepuscule_sud",
-        "name": "Branco del Crepuscolo Australe",
+        "name": "Southern Twilight Flock",
         "alt_km": 50.4,
         "center_xz": [
           220.0,
@@ -682,7 +682,7 @@
     "trawler_groups": [
       {
         "id": "herd_daquillon_profondeurs",
-        "name": "Mandria D'Aquillon",
+        "name": "D'Aquillon Herd",
         "alt_km": 47.4,
         "center_xz": [
           235.0,
@@ -719,7 +719,7 @@
       },
       {
         "id": "herd_st_laurent_temperate",
-        "name": "Convoglio Trawler Saint-Laurent",
+        "name": "Saint-Laurent Trawler Convoy",
         "alt_km": 51.0,
         "center_xz": [
           125.0,
@@ -764,7 +764,7 @@
       },
       {
         "id": "herd_colonie_nord",
-        "name": "Mandria della Colonia Nord",
+        "name": "Northern Colony Herd",
         "alt_km": 52.2,
         "center_xz": [
           -720.0,
@@ -801,7 +801,7 @@
       },
       {
         "id": "herd_vents_est",
-        "name": "Mandria dei Venti dell'Est",
+        "name": "East Wind Herd",
         "alt_km": 48.2,
         "center_xz": [
           1040.0,
@@ -838,7 +838,7 @@
       },
       {
         "id": "herd_australe",
-        "name": "Mandria Australe",
+        "name": "Southern Herd",
         "alt_km": 51.6,
         "center_xz": [
           -960.0,

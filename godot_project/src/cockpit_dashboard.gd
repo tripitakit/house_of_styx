@@ -256,11 +256,11 @@ func _draw_gauges(font: Font) -> void:
 	var radius := 40.0
 	# ARIA: velocita' all'aria + micro-barra della spinta.
 	var c_air := Vector2(56.0, cy)
-	_draw_arc_gauge(font, c_air, radius, gauge_ratio(airspeed, 0.0, AIRSPEED_MAX_MS), "%.0f" % airspeed, "ARIA m/s", [])
+	_draw_arc_gauge(font, c_air, radius, gauge_ratio(airspeed, 0.0, AIRSPEED_MAX_MS), "%.0f" % airspeed, "AIR m/s", [])
 	draw_rect(Rect2(c_air.x - 34.0, 270.0, 68.0, 6.0), BRASS_DARK)
 	draw_rect(Rect2(c_air.x - 34.0, 270.0, 68.0 * thrust, 6.0), AMBER)
 	if font != null:
-		draw_string(font, Vector2(c_air.x - 50.0, 284.0), "SPINTA %.0f%%" % (thrust * 100.0), HORIZONTAL_ALIGNMENT_CENTER, 100, 10, TEXT)
+		draw_string(font, Vector2(c_air.x - 50.0, 284.0), "THRUST %.0f%%" % (thrust * 100.0), HORIZONTAL_ALIGNMENT_CENTER, 100, 10, TEXT)
 	# TEMP: arco verde / arancio oltre 80 C / rosso oltre 117 C.
 	var c_temp := Vector2(160.0, cy)
 	var warn := gauge_ratio(TEMP_WARN_C, TEMP_MIN_C, TEMP_MAX_C)
@@ -270,10 +270,10 @@ func _draw_gauges(font: Font) -> void:
 		[[0.0, warn, OK_GREEN], [warn, lethal, AMBER], [lethal, 1.0, ALERT_RED]], temp_col)
 	# VENTO + badge acido e pressione.
 	var c_wind := Vector2(264.0, cy)
-	_draw_arc_gauge(font, c_wind, radius, gauge_ratio(wind_speed_ms, 0.0, WIND_MAX_MS), "%.0f" % wind_speed_ms, "VENTO m/s", [])
+	_draw_arc_gauge(font, c_wind, radius, gauge_ratio(wind_speed_ms, 0.0, WIND_MAX_MS), "%.0f" % wind_speed_ms, "WIND m/s", [])
 	if font != null:
 		var acid_col := ACID_YELLOW if acid_intensity > 0.5 else TEXT
-		draw_string(font, Vector2(c_wind.x - 56.0, 276.0), "ACIDO %.0f%%" % (acid_intensity * 100.0), HORIZONTAL_ALIGNMENT_CENTER, 112, 10, acid_col)
+		draw_string(font, Vector2(c_wind.x - 56.0, 276.0), "ACID %.0f%%" % (acid_intensity * 100.0), HORIZONTAL_ALIGNMENT_CENTER, 112, 10, acid_col)
 		draw_string(font, Vector2(c_wind.x - 56.0, 284.0), "P %.2f bar" % pressure_bar, HORIZONTAL_ALIGNMENT_CENTER, 112, 9, TEXT)
 
 
@@ -301,10 +301,10 @@ func _draw_arc_gauge(font: Font, c: Vector2, radius: float, ratio: float, value_
 
 static func balloon_status_text(oxygen_pct: float, stored_o2_pct: float) -> String:
 	if not is_nan(stored_o2_pct) and stored_o2_pct > 0.0:
-		return "PALLONE: ATTIVO +%.0f%% O2" % stored_o2_pct
+		return "BALLOON: ACTIVE +%.0f%% O2" % stored_o2_pct
 	if not is_nan(oxygen_pct) and oxygen_pct >= BALLOON_MIN_O2_PCT:
-		return "PALLONE: PRONTO"
-	return "PALLONE: O2 SCARSO"
+		return "BALLOON: READY"
+	return "BALLOON: LOW O2"
 
 
 ## Descrizione deterministica dei 4 quadranti della tuta (layout, rapporti, soglie e colori).
@@ -317,16 +317,16 @@ func suit_gauge_specs() -> Array:
 	var oxy_ratio := gauge_ratio(oxygen, 0.0, 100.0)
 	var oxy_extra := clampf((oxygen + balloon_stored_o2) / 100.0, oxy_ratio, 1.0) if balloon_stored_o2 > 0.0 else 0.0
 	return [
-		{"id": "energy", "label": "ENERGIA", "center": Vector2(SUIT_COL_LEFT_X, SUIT_ROW1_Y), "radius": r,
+		{"id": "energy", "label": "ENERGY", "center": Vector2(SUIT_COL_LEFT_X, SUIT_ROW1_Y), "radius": r,
 			"value": energy, "ratio": gauge_ratio(energy, 0.0, 100.0), "extra_ratio": 0.0, "tick_ratio": 0.0, "color": energy_col,
 			"zones": [[0.0, 0.10, ALERT_RED], [0.10, 0.25, AMBER], [0.25, 1.0, ENERGY_BLUE.darkened(0.45)]]},
-		{"id": "oxygen", "label": "OSSIGENO", "center": Vector2(SUIT_COL_RIGHT_X, SUIT_ROW1_Y), "radius": r,
+		{"id": "oxygen", "label": "OXYGEN", "center": Vector2(SUIT_COL_RIGHT_X, SUIT_ROW1_Y), "radius": r,
 			"value": oxygen, "ratio": oxy_ratio, "extra_ratio": oxy_extra, "tick_ratio": 0.16, "color": oxy_col,
 			"zones": [[0.0, 0.20, ALERT_RED], [0.20, 1.0, OXYGEN_GREEN.darkened(0.45)]]},
-		{"id": "suit_heat", "label": "CALORE TUTA", "center": Vector2(SUIT_COL_LEFT_X, SUIT_ROW2_Y), "radius": r,
+		{"id": "suit_heat", "label": "SUIT HEAT", "center": Vector2(SUIT_COL_LEFT_X, SUIT_ROW2_Y), "radius": r,
 			"value": suit_heat, "ratio": gauge_ratio(suit_heat, 0.0, 100.0), "extra_ratio": 0.0, "tick_ratio": 0.50, "color": heat_col,
 			"zones": [[0.0, 0.50, OK_GREEN.darkened(0.45)], [0.50, 0.75, AMBER], [0.75, 1.0, ALERT_RED]]},
-		{"id": "acid_wear", "label": "USURA ACIDO", "center": Vector2(SUIT_COL_RIGHT_X, SUIT_ROW2_Y), "radius": r,
+		{"id": "acid_wear", "label": "ACID WEAR", "center": Vector2(SUIT_COL_RIGHT_X, SUIT_ROW2_Y), "radius": r,
 			"value": acid_wear, "ratio": gauge_ratio(acid_wear, 0.0, 100.0), "extra_ratio": 0.0, "tick_ratio": 0.0, "color": acid_col,
 			"zones": [[0.0, 0.75, ACID_YELLOW.darkened(0.5)], [0.75, 1.0, ALERT_RED]]},
 	]

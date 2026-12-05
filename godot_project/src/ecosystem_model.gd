@@ -43,11 +43,11 @@ const BOB_AMP_MAX: float = 1.2
 ## Ecosistema di riserva (sottoinsieme di venus_atmosphere.json) se i dati mancano.
 const DEFAULT_ECOSYSTEM: Dictionary = {
 	"solo_floaters": [
-		{"id": "floater_leviathan_styx", "name": "Floater Leviatano", "alt_km": 53.2, "pos_xz": [85.0, -95.0], "radius_m": 24.0, "drift_radius_m": 45.0, "drift_speed_ms": 2.2},
-		{"id": "floater_jeune_errant", "name": "Piccolo Floater Errante", "alt_km": 51.2, "pos_xz": [-95.0, -60.0], "radius_m": 5.2, "drift_radius_m": 35.0, "drift_speed_ms": 3.8},
+		{"id": "floater_leviathan_styx", "name": "Leviathan Floater", "alt_km": 53.2, "pos_xz": [85.0, -95.0], "radius_m": 24.0, "drift_radius_m": 45.0, "drift_speed_ms": 2.2},
+		{"id": "floater_jeune_errant", "name": "Young Wandering Floater", "alt_km": 51.2, "pos_xz": [-95.0, -60.0], "radius_m": 5.2, "drift_radius_m": 35.0, "drift_speed_ms": 3.8},
 	],
 	"floater_flocks": [
-		{"id": "flock_brume_doree", "name": "Branco Brume Doree", "alt_km": 54.0, "center_xz": [-180.0, -180.0], "drift_radius_m": 75.0, "drift_speed_ms": 3.2,
+		{"id": "flock_brume_doree", "name": "Brume Doree Flock", "alt_km": 54.0, "center_xz": [-180.0, -180.0], "drift_radius_m": 75.0, "drift_speed_ms": 3.2,
 			"members": [
 				{"offset": [0.0, 0.0, 0.0], "radius_m": 16.5},
 				{"offset": [36.0, 4.0, -24.0], "radius_m": 9.5},
@@ -56,7 +56,7 @@ const DEFAULT_ECOSYSTEM: Dictionary = {
 			]},
 	],
 	"trawler_groups": [
-		{"id": "herd_daquillon_profondeurs", "name": "Mandria D'Aquillon", "alt_km": 47.4, "center_xz": [235.0, -145.0], "drift_radius_m": 55.0, "drift_speed_ms": 2.0,
+		{"id": "herd_daquillon_profondeurs", "name": "D'Aquillon Herd", "alt_km": 47.4, "center_xz": [235.0, -145.0], "drift_radius_m": 55.0, "drift_speed_ms": 2.0,
 			"members": [
 				{"offset": [0.0, 0.0, 0.0], "radius_m": 14.5},
 				{"offset": [-48.0, 3.0, -34.0], "radius_m": 12.0},

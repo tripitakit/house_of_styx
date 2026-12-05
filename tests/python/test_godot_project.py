@@ -562,7 +562,7 @@ def test_player_states_and_signals():
 
 def test_hud_alarms_present():
     text = read("src/hud_controller.gd")
-    for alarm in ("STALLO RAREFAZIONE", "SURRISCALDAMENTO", "PIOGGIA ACIDA", "PALLONE ATTIVO", "ATTRACCATO"):
+    for alarm in ("RAREFACTION STALL", "OVERHEATING", "ACID RAIN", "BALLOON ACTIVE", "DOCKED"):
         assert alarm in text, "allarme HUD %s mancante" % alarm
 
 
@@ -809,7 +809,7 @@ def test_player_balloon_wiring():
     text = read("src/player_controller.gd")
     toggle = func_body(text, "_toggle_balloon")
     assert "suit.retract_balloon()" in toggle and "suit.deploy_balloon()" in toggle
-    assert "O2 recuperato" in toggle and "O2 trasferito" in toggle and "O2 insufficiente" in toggle
+    assert "O2 recovered" in toggle and "O2 transferred" in toggle and "not enough O2" in toggle
     dock = func_body(text, "dock_at")
     assert "suit.retract_balloon()" in dock
     assert dock.index("suit.retract_balloon()") < dock.index("balloon_active = false")
@@ -1362,7 +1362,7 @@ def test_radar_inside_viewport(vp):
 
 def test_hud_weather_alarms():
     text = read("src/hud_controller.gd")
-    for alarm in ("TEMPESTA ELETTRICA", "VORTICE", "CORRENTE ASCENSIONALE", "CORRENTE DISCENSIONALE"):
+    for alarm in ("ELECTRIC STORM", "VORTEX", "UPDRAFT", "DOWNDRAFT"):
         assert alarm in text
 
 
@@ -1790,7 +1790,7 @@ def test_player_stall_recovery_and_telemetry():
 def test_hud_aoa_and_stall_alarm_source():
     text = read("src/hud_controller.gd")
     alarms = func_body(text, "_update_alarms")
-    assert "STALLO AERODINAMICO - abbassa il muso" in alarms
+    assert "AERODYNAMIC STALL - lower the nose" in alarms
     assert re.search(r"elif state == STATE_FLYING and bool\(data\.get\(\"is_stalled_aoa\", false\)\)", alarms)
     # L'angolo d'attacco ora e' sul cruscotto grafico (barra AoA con soglia di stallo).
     dash = read("src/cockpit_dashboard.gd")
@@ -2133,9 +2133,9 @@ def test_radar_and_hud_organisms_source():
     assert "func setup(player_node: Node3D, camera_node: Camera3D, station_nodes: Array, cells: Array = [], organism_nodes: Array = []) -> void" in hud
     assert "organisms, get_selected_target())" in func_body(hud, "_update_radar")
     alarms = func_body(hud, "_update_alarms")
-    assert '"POSATO SU %s (O2 + Gas | no energia) [SPAZIO/F per saltare]"' in alarms
-    assert '"ATTRACCATO SU TRAWLER %s (rifornimento) [SPAZIO/F per saltare]"' in alarms
-    assert '"ATTRACCATO - %s (rifornimento) [SPAZIO/F per decollare]"' in alarms
+    assert '"PERCHED ON %s (O2 + gas | no energy) [SPACE/F to jump]"' in alarms
+    assert '"DOCKED ON TRAWLER %s (resupply) [SPACE/F to jump]"' in alarms
+    assert '"DOCKED - %s (resupply) [SPACE/F to take off]"' in alarms
 
 
 def test_main_spawns_ecosystem():
@@ -2279,15 +2279,15 @@ def test_suit_gauges_layout():
 
 def balloon_status(oxygen, stored):
     if stored == stored and stored > 0.0:
-        return "PALLONE: ATTIVO +%.0f%% O2" % stored
+        return "BALLOON: ACTIVE +%.0f%% O2" % stored
     if oxygen == oxygen and oxygen >= 16.0:
-        return "PALLONE: PRONTO"
-    return "PALLONE: O2 SCARSO"
+        return "BALLOON: READY"
+    return "BALLOON: LOW O2"
 
 
-@pytest.mark.parametrize("oxy,stored,text", [(60.0, 15.0, "PALLONE: ATTIVO +15% O2"), (60.0, 0.0, "PALLONE: PRONTO"),
-                                             (16.0, 0.0, "PALLONE: PRONTO"), (15.9, 0.0, "PALLONE: O2 SCARSO"),
-                                             (float("nan"), float("nan"), "PALLONE: O2 SCARSO")])
+@pytest.mark.parametrize("oxy,stored,text", [(60.0, 15.0, "BALLOON: ACTIVE +15% O2"), (60.0, 0.0, "BALLOON: READY"),
+                                             (16.0, 0.0, "BALLOON: READY"), (15.9, 0.0, "BALLOON: LOW O2"),
+                                             (float("nan"), float("nan"), "BALLOON: LOW O2")])
 def test_balloon_status_text_replica(oxy, stored, text):
     assert balloon_status(oxy, stored) == text
 
@@ -2390,7 +2390,7 @@ def test_impact_audio_hud_main_source():
     assert "is_nan(severity) or severity <= 0.0" in trig and "clampf(severity, 0.15, 1.0)" in trig
     assert "impact_envelope(_impact_age) * IMPACT_MAX_AMP * _impact_level" in func_body(text, "synthesize_buffer")
     hud = read("src/hud_controller.gd")
-    assert '"IMPACT": "IMPATTO STRUTTURALE\\nCollisione violenta: cedimento della tuta pressurizzata."' in hud
+    assert '"IMPACT": "STRUCTURAL IMPACT\\nViolent collision: pressure suit failure."' in hud
     main = read("src/main.gd")
     assert 'player.connect("collided", _on_player_collided)' in main
     assert 'audio.call("trigger_impact", severity)' in func_body(main, "_on_player_collided")
@@ -2987,7 +2987,7 @@ def test_pause_menu_source():
     assert "volume_slider.min_value = 0.0" in text and "volume_slider.max_value = 1.0" in text
     assert "volume_slider.step = 0.05" in text
     assert '"set_master_volume"' in text and '"set_muted"' in text
-    assert '"Audio: ATTIVO"' in text and '"Audio: MUTO"' in text
+    assert '"Audio: ON"' in text and '"Audio: MUTED"' in text
     for key in ("min_alt_km", "max_alt_km", "distance_flown_m", "flight_time_s", "landings_total",
                 "landings_habitat", "landings_trawler", "landings_floater"):
         assert '"%s"' % key in func_body(text, "reset_stats"), key
@@ -3054,7 +3054,7 @@ def test_hud_phase1_wiring():
     # Il visore e' il primo figlio (dietro i pannelli), il menu pausa l'ultimo.
     assert build.index("VisorOverlayScript.new()") < build.index("CockpitDashboardScript.new()")
     assert build.rindex("PauseMenuScript.new()") > build.index("CockpitDashboardScript.new()")
-    assert "TAB target" in text and "ESC pausa" in text
+    assert "TAB target" in text and "ESC pause" in text
     on = func_body(text, "on_telemetry")
     for call in ("update_from_telemetry", "record_telemetry"):
         assert call in on, call
@@ -3162,13 +3162,13 @@ def test_cockpit_dashboard_source():
         assert part in draw, part
     assert "func _draw_suit_bars" not in text and "func _draw_bar(" not in text, "vecchie barre rimosse"
     specs = func_body(text, "suit_gauge_specs")
-    for label in ('"ENERGIA"', '"OSSIGENO"', '"CALORE TUTA"', '"USURA ACIDO"'):
+    for label in ('"ENERGY"', '"OXYGEN"', '"SUIT HEAT"', '"ACID WEAR"'):
         assert label in specs, label
     status = func_body(text, "balloon_status_text")
-    for label in ("PALLONE: ATTIVO", "PALLONE: PRONTO", "PALLONE: O2 SCARSO"):
+    for label in ("BALLOON: ACTIVE", "BALLOON: READY", "BALLOON: LOW O2"):
         assert label in status, label
     gauges = func_body(text, "_draw_gauges")
-    for label in ('"ARIA m/s"', '"TEMP °C"', '"VENTO m/s"', "SPINTA", "ACIDO", "bar"):
+    for label in ('"AIR m/s"', '"TEMP °C"', '"WIND m/s"', "THRUST", "ACID", "bar"):
         assert label in gauges, label
     assert c["TEMP_WARN_C"] == 80.0 and c["TEMP_LETHAL_C"] == 117.0
 

@@ -269,13 +269,13 @@ func _toggle_balloon() -> void:
 		var rec := suit.retract_balloon()
 		balloon_active = false
 		_sync_wing_collider()
-		hud_message.emit("Pallone ritirato: +%.0f%% O2 recuperato" % rec, Color(0.9, 0.9, 0.9))
+		hud_message.emit("Balloon stowed: +%.0f%% O2 recovered" % rec, Color(0.9, 0.9, 0.9))
 	elif suit.deploy_balloon():
 		balloon_active = true
 		_sync_wing_collider()
-		hud_message.emit("PALLONE DISPIEGATO (-%.0f%% O2 trasferito)" % SuitSystemsScript.BALLOON_O2_COST, Color(0.6, 0.9, 1.0))
+		hud_message.emit("BALLOON DEPLOYED (-%.0f%% O2 transferred)" % SuitSystemsScript.BALLOON_O2_COST, Color(0.6, 0.9, 1.0))
 	else:
-		hud_message.emit("PALLONE RIFIUTATO: O2 insufficiente (serve >= %.0f%%)" % SuitSystemsScript.BALLOON_MIN_O2, Color(1.0, 0.35, 0.3))
+		hud_message.emit("BALLOON REFUSED: not enough O2 (need >= %.0f%%)" % SuitSystemsScript.BALLOON_MIN_O2, Color(1.0, 0.35, 0.3))
 
 
 ## instant = true (spawn / respawn): subito in piedi. Dal volo: animazione di atterraggio.
@@ -318,11 +318,11 @@ func dock_at(station: Node3D, instant: bool = false) -> void:
 	docked.emit(station)
 	match station_kind(station):
 		KIND_WILD_FLOATER:
-			hud_message.emit("POSATO su %s: estrazione O2 e gas, nessuna ricarica energia" % _station_name(station), Color(0.7, 1.0, 0.45))
+			hud_message.emit("PERCHED on %s: extracting O2 and gas, no energy recharge" % _station_name(station), Color(0.7, 1.0, 0.45))
 		KIND_TRAWLER:
-			hud_message.emit("ATTRACCATO al trawler %s: rifornimento ridotto" % _station_name(station), Color(0.5, 1.0, 0.85))
+			hud_message.emit("DOCKED on trawler %s: reduced resupply" % _station_name(station), Color(0.5, 1.0, 0.85))
 		_:
-			hud_message.emit("ATTRACCATO a %s: rifornimento in corso" % _station_name(station), Color(0.5, 1.0, 0.6))
+			hud_message.emit("DOCKED at %s: resupplying" % _station_name(station), Color(0.5, 1.0, 0.6))
 
 
 func launch() -> void:
@@ -348,7 +348,7 @@ func launch() -> void:
 	_apply_pose(last_pose)
 	state_changed.emit(state)
 	launched.emit(station)
-	hud_message.emit("Sganciato: in volo", Color(0.9, 0.9, 0.9))
+	hud_message.emit("Released: flying", Color(0.9, 0.9, 0.9))
 
 
 func respawn() -> void:
@@ -439,17 +439,17 @@ func _resolve_collisions(pre_slide_vel: Vector3) -> void:
 		# Contatto lieve: si sente e si vede, la tuta resta integra.
 		_impact_cooldown = IMPACT_COOLDOWN_S * CONTACT_COOLDOWN_RATIO
 		collided.emit(eff, CONTACT_FEEDBACK_SEVERITY, obstacle)
-		hud_message.emit("Contatto con %s (%.1f m/s)" % [obstacle, eff], Color(0.95, 0.85, 0.55))
+		hud_message.emit("Contact with %s (%.1f m/s)" % [obstacle, eff], Color(0.95, 0.85, 0.55))
 		return
 	_impact_cooldown = IMPACT_COOLDOWN_S
 	var res := suit.apply_impact(eff)
 	var sev := float(res.get("severity", 0.0))
 	collided.emit(eff, maxf(sev, 0.15), obstacle)
 	if bool(res.get("lethal", false)):
-		hud_message.emit("SCHIANTO contro %s (%.0f m/s)" % [obstacle, eff], Color(1.0, 0.3, 0.2))
+		hud_message.emit("CRASH into %s (%.0f m/s)" % [obstacle, eff], Color(1.0, 0.3, 0.2))
 	else:
-		var what := "membrana di" if best_bio else "scafo di"
-		hud_message.emit("URTO contro %s %s (%.0f m/s): tuta danneggiata" % [what, obstacle, eff], Color(1.0, 0.7, 0.25))
+		var what := "membrane of" if best_bio else "hull of"
+		hud_message.emit("IMPACT with %s %s (%.0f m/s): suit damaged" % [what, obstacle, eff], Color(1.0, 0.7, 0.25))
 
 
 ## Stazione (habitat o organismo) che possiede il collider urtato, o null.

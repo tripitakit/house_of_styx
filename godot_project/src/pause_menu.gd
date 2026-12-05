@@ -9,7 +9,7 @@ signal resume_requested
 const STATE_FLYING: int = 1
 ## Salto di posizione oltre il quale il campione non conta come distanza volata (respawn).
 const MAX_STEP_JUMP_M: float = 150.0
-const CONTROLS_TEXT: String = "W/S beccheggio   A/D rollio   SHIFT spinta   B pallone\nSPAZIO/F attracco/decollo   TAB bersaglio   R rinascita   ESC pausa"
+const CONTROLS_TEXT: String = "W/S pitch   A/D roll   SHIFT thrust   B balloon\nSPACE/F dock/take off   TAB target   R respawn   ESC pause"
 
 var is_paused_menu: bool = false
 var audio_ref: Node = null
@@ -115,11 +115,11 @@ func format_stats() -> String:
 	var alt_text := "--" if is_inf(lo) or is_inf(hi) else "%.2f - %.2f km" % [lo, hi]
 	var t := int(float(stats["flight_time_s"]))
 	return "\n".join(PackedStringArray([
-		"STATISTICHE DI SESSIONE",
-		"Quota min - max:   %s" % alt_text,
-		"Distanza volata:   %.2f km" % (float(stats["distance_flown_m"]) / 1000.0),
-		"Tempo di volo:     %02d:%02d" % [t / 60, t % 60],
-		"Atterraggi:        %d  (habitat %d | trawler %d | floater %d)" % [
+		"SESSION STATISTICS",
+		"Altitude min - max: %s" % alt_text,
+		"Distance flown:     %.2f km" % (float(stats["distance_flown_m"]) / 1000.0),
+		"Flight time:        %02d:%02d" % [t / 60, t % 60],
+		"Landings:           %d  (habitat %d | trawler %d | floater %d)" % [
 			int(stats["landings_total"]), int(stats["landings_habitat"]),
 			int(stats["landings_trawler"]), int(stats["landings_floater"])],
 	]))
@@ -143,7 +143,7 @@ func _on_resume_pressed() -> void:
 
 func _refresh_mute_label() -> void:
 	var on := audio_ref == null or bool(audio_ref.get("enabled"))
-	mute_button.text = "Audio: ATTIVO" if on else "Audio: MUTO"
+	mute_button.text = "Audio: ON" if on else "Audio: MUTED"
 
 
 func _build() -> void:
@@ -172,7 +172,7 @@ func _build() -> void:
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 10)
 	panel.add_child(box)
-	box.add_child(_label("PAUSA", 26, Color(1.0, 0.85, 0.5)))
+	box.add_child(_label("PAUSED", 26, Color(1.0, 0.85, 0.5)))
 	box.add_child(_label(CONTROLS_TEXT, 14, Color(0.95, 0.92, 0.85)))
 
 	var vol_row := HBoxContainer.new()
@@ -191,7 +191,7 @@ func _build() -> void:
 
 	mute_button = Button.new()
 	mute_button.name = "MuteButton"
-	mute_button.text = "Audio: ATTIVO"
+	mute_button.text = "Audio: ON"
 	mute_button.pressed.connect(_on_mute_pressed)
 	box.add_child(mute_button)
 
@@ -201,7 +201,7 @@ func _build() -> void:
 
 	resume_button = Button.new()
 	resume_button.name = "ResumeButton"
-	resume_button.text = "Riprendi (ESC)"
+	resume_button.text = "Resume (ESC)"
 	resume_button.pressed.connect(_on_resume_pressed)
 	box.add_child(resume_button)
 

@@ -51,17 +51,17 @@ func _ready() -> void:
 	atmosphere = AtmosphereModelScript.new()
 	var err := atmosphere.load_from_file(DATA_PATH)
 	if err != OK:
-		push_warning("venus_atmosphere.json non caricato (errore %d): uso il profilo VIRA di riserva." % err)
+		push_warning("venus_atmosphere.json not loaded (error %d): using fallback VIRA profile." % err)
 
 	weather = WeatherSystemScript.new()
 	var werr := weather.load_from_file(DATA_PATH)
 	if werr != OK:
-		push_warning("weather_cells non caricate (errore %d): uso le celle di riserva." % werr)
+		push_warning("weather_cells not loaded (error %d): using fallback cells." % werr)
 
 	ecosystem = EcosystemModelScript.new()
 	var eerr := ecosystem.load_from_file(DATA_PATH)
 	if eerr != OK:
-		push_warning("ecosystem non caricato (errore %d): uso l'ecosistema di riserva." % eerr)
+		push_warning("ecosystem not loaded (error %d): using fallback ecosystem." % eerr)
 
 	_spawn_habitats()
 	_spawn_ecosystem()
