@@ -27,6 +27,7 @@ const DEFAULT_INPUTS: Dictionary = {
 	"restart": [KEY_R],
 	"cycle_target": [KEY_TAB],
 	"pause": [KEY_ESCAPE],
+	"toggle_camera": [KEY_V],
 }
 
 @onready var visuals: Node3D = $AtmosphereVisuals

@@ -105,6 +105,8 @@ func _initialize() -> void:
 	_run("throttle_keys_and_boost", _test_throttle_keys)
 	_run("doubled_drafts", _test_doubled_drafts)
 	_run("flight_gauges_integrated", _test_flight_gauges_integrated)
+	_run("first_person_basis_and_glint", _test_first_person_units)
+	_run("helmet_visor_overlay", _test_helmet_visor_overlay)
 
 	var packed: PackedScene = load(MAIN_SCENE_PATH)
 	_current = "main_scene_loads"
@@ -160,6 +162,7 @@ func _process(_delta: float) -> bool:
 		_run("drafts_doubled_in_scene", _test_drafts_scene)
 		_run("throttle_in_scene", _test_throttle_scene)
 		_run("launch_outward_from_habitats_in_scene", _test_launch_outward_scene)
+		_run("first_person_camera_in_scene", _test_first_person_scene)
 		_finish()
 		return true
 	return false
@@ -4298,3 +4301,138 @@ func _test_launch_outward_scene() -> void:
 		player.set("last_station", spawn)
 		player.call("respawn")
 		_check((-player.global_transform.basis.z).dot(spawn.call("get_dock_forward")) > 0.99, "spawn Relais D'Aquillon rivolto all'esterno")
+
+
+func _is_orthonormal(b: Basis, tol: float = 0.001) -> bool:
+	if not b.is_finite():
+		return false
+	var ok := absf(b.x.length() - 1.0) < tol and absf(b.y.length() - 1.0) < tol and absf(b.z.length() - 1.0) < tol
+	ok = ok and absf(b.x.dot(b.y)) < tol and absf(b.y.dot(b.z)) < tol and absf(b.x.dot(b.z)) < tol
+	return ok and b.determinant() > 0.0
+
+
+func _test_first_person_units() -> void:
+	var C := ChaseCameraScript
+	_check(C.CameraMode.THIRD_PERSON == 0 and C.CameraMode.FIRST_PERSON == 1, "modi camera 0/1")
+	_approx(C.FIRST_PERSON_SHAKE_ANGLE, 0.014, 0.0, "scossa angolare 0.014 rad")
+	var eyes := [Basis.IDENTITY, Basis.from_euler(Vector3(PI * 0.5, 0.0, 0.0)), Basis.from_euler(Vector3(-PI * 0.5, 0.3, 0.0)),
+		Basis.from_euler(Vector3(0.2, 1.0, PI)), Basis.from_euler(Vector3(0.0, 0.0, PI * 0.5)), Basis.IDENTITY.scaled(Vector3(2.0, 0.5, 3.0))]
+	for i in range(eyes.size()):
+		var e: Basis = eyes[i]
+		var b0: Basis = C.first_person_basis(e, 0.0, 0.7, -0.4)
+		_check(_is_orthonormal(b0), "basis %d ortonormale senza scossa" % i)
+		_check((-b0.z).dot(-e.orthonormalized().z) > 0.9999, "basis %d: senza scossa guarda come gli occhi" % i)
+		var b1: Basis = C.first_person_basis(e, 0.02, 1.5, -1.2)
+		_check(_is_orthonormal(b1), "basis %d ortonormale con scossa" % i)
+		var dev := (-b1.z).angle_to(-e.orthonormalized().z)
+		_check(dev > 0.0 and dev < 0.06, "basis %d: scossa piccola (%.4f rad)" % [i, dev])
+	_check(_is_orthonormal(C.first_person_basis(Basis(), NAN, INF, NAN)), "NaN/INF: basis valida")
+	_check(C.first_person_basis(Basis(Vector3.ZERO, Vector3.ZERO, Vector3.ZERO), 0.01, 1.0, 1.0).is_finite(), "basis degenere: fallback finito")
+	var bad := Basis(Vector3(NAN, 0, 0), Vector3.UP, Vector3.BACK)
+	_check(_is_orthonormal(C.first_person_basis(bad, 0.01, 1.0, 1.0)), "basis NaN: fallback ortonormale")
+	var V := VisorOverlayScript
+	for p in [-90.0, -60.0, -10.0, 0.0, 20.0, 75.0, 90.0]:
+		for alt in [40.0, 44.0, 52.0, 62.0, 70.0]:
+			var g: float = V.compute_sun_glint(p, alt)
+			_check(g >= 0.0 and g <= 1.0, "glint in [0,1] (%.0f deg, %.0f km)" % [p, alt])
+			_approx(g, V.compute_sun_glint(p, alt), 0.0, "glint deterministico")
+	_check(V.compute_sun_glint(30.0, 62.0) > V.compute_sun_glint(30.0, 46.0), "glint piu' forte in quota")
+	_check(V.compute_sun_glint(40.0, 55.0) > V.compute_sun_glint(-40.0, 55.0), "glint piu' forte col muso in su")
+	var gn: float = V.compute_sun_glint(NAN, INF)
+	_approx(gn, V.compute_sun_glint(0.0, 52.0), 0.000001, "NaN/INF -> valori di default")
+	_approx(V.compute_sun_glint(0.0, 52.0), clampf((52.0 - 44.0) / 18.0, 0.2, 1.0) * 0.45, 0.000001, "glint a 0 deg e 52 km")
+
+
+func _test_helmet_visor_overlay() -> void:
+	var v := VisorOverlayScript.new()
+	v.call("_build")
+	var calm := {"state": 1, "suit_heat": 10.0, "oxygen": 90.0, "atmo": {"acid_intensity": 0.1}, "pitch_deg": 20.0, "roll_deg": -30.0, "alt_km": 58.0}
+	v.update_from_telemetry(calm, 0.016)
+	_check(not v.overlay_rect.visible, "3a persona calma: overlay nascosto")
+	_approx(float(v.shader_material.get_shader_parameter("helmet_visor")), 0.0, 0.0, "3a persona: helmet_visor 0")
+	v.set_first_person_mode(true)
+	_check(v.first_person_mode and v.overlay_rect.visible, "1a persona: overlay visibile")
+	_approx(float(v.shader_material.get_shader_parameter("helmet_visor")), 1.0, 0.0, "1a persona: helmet_visor 1")
+	v.update_from_telemetry(calm, 0.016)
+	_approx(float(v.shader_material.get_shader_parameter("helmet_pitch_rad")), deg_to_rad(20.0), 0.0001, "pitch al visore")
+	_approx(float(v.shader_material.get_shader_parameter("helmet_roll_rad")), deg_to_rad(-30.0), 0.0001, "roll al visore")
+	_approx(float(v.shader_material.get_shader_parameter("sun_glint")), VisorOverlayScript.compute_sun_glint(20.0, 58.0), 0.0001, "sun_glint al visore")
+	_check(v.last_state.keys().size() == 4, "compute_visor_state: sempre 4 chiavi")
+	v.update_from_telemetry({"pitch_deg": NAN, "roll_deg": INF, "alt_km": NAN}, 0.016)
+	_check(is_finite(v.helmet_pitch_rad) and is_finite(v.helmet_roll_rad) and is_finite(v.sun_glint), "telemetria NaN: riflessi finiti")
+	v.set_first_person_mode(false)
+	v.update_from_telemetry(calm, 0.016)
+	_check(not v.overlay_rect.visible, "ritorno in 3a persona: overlay nascosto")
+	v.free()
+
+
+func _test_first_person_scene() -> void:
+	var cam := _scene.get_node_or_null("ChaseCamera") as Camera3D
+	var player := _scene.get_node_or_null("Player") as Node3D
+	var hud := _scene.get_node_or_null("HUD")
+	var visor: Variant = hud.get("visor_overlay") if hud != null else null
+	if cam == null or player == null or not (visor is Object):
+		_check(false, "ChaseCamera, Player e VisorOverlay presenti")
+		return
+	var helmet := player.find_child("Helmet", true, false) as Node3D
+	_check(InputMap.has_action("toggle_camera"), "azione toggle_camera")
+	var has_v := false
+	for ev in InputMap.action_get_events("toggle_camera"):
+		if ev is InputEventKey and ((ev as InputEventKey).physical_keycode == KEY_V or (ev as InputEventKey).keycode == KEY_V):
+			has_v = true
+	_check(has_v, "toggle_camera sul tasto V")
+	player.call("respawn")
+	var st: Node3D = player.get("last_station")
+	_check(int(cam.get("camera_mode")) == 0, "default: terza persona")
+	_check(helmet != null and helmet.visible, "default: casco visibile")
+	_check(not bool((visor as Object).get("first_person_mode")), "default: visore in 3a persona")
+	# Tasto V -> prima persona.
+	cam.call("_unhandled_input", _key(KEY_V, KEY_V))
+	_check(int(cam.get("camera_mode")) == 1 and bool(cam.call("is_first_person")), "V: prima persona")
+	_check(not helmet.visible and bool(player.get("is_first_person_active")), "1a persona: casco nascosto")
+	_check(bool((visor as Object).get("first_person_mode")), "1a persona: visore del casco attivo")
+	_check(((visor as Object).get("overlay_rect") as ColorRect).visible, "1a persona: overlay del visore visibile")
+	var f0: float = cam.call("target_fov_for_speed", 0.0)
+	var f1: float = cam.call("target_fov_for_speed", 500.0)
+	_approx(f0, 76.0, 0.0001, "FOV 1a persona da fermo 76")
+	_approx(f1, 98.0, 0.0001, "FOV 1a persona veloce 98")
+	var fp: Transform3D = player.call("get_first_person_transform")
+	_check(cam.global_position.distance_to(fp.origin) < 0.001, "camera sugli occhi del pilota")
+	# Il pilota (con wing-kit) e' alto ~3.3 m: gli occhi stanno ~1.8 m sopra il punto di attracco.
+	var eye_h := fp.origin.y - player.global_position.y
+	_check(eye_h > 1.5 and eye_h < 2.3, "in piedi: occhi a ~1.8 m sopra l'attracco (%.2f m)" % eye_h)
+	_check(fp.origin.y > st.global_position.y + 2.5, "in piedi: occhi ben sopra il pad")
+	var out: Vector3 = st.call("get_dock_forward")
+	_check((-cam.global_transform.basis.z).dot(out) > 0.9, "in piedi: sguardo verso l'esterno")
+	for i in range(5):
+		cam.call("_process", 0.016)
+	fp = player.call("get_first_person_transform")
+	_check(cam.global_position.distance_to(fp.origin) < 0.001, "camera agganciata al casco durante _process")
+	# Assetti estremi in volo: nessun gimbal lock, sempre allineata alla vista.
+	player.call("launch")
+	for e in [Vector3(PI * 0.5, 0, 0), Vector3(-PI * 0.5, 0, 0), Vector3(0, 0, PI * 0.5), Vector3(0, 0, -PI * 0.5), Vector3(0.3, 1.2, PI), Vector3(PI * 0.5, 0.7, PI * 0.5)]:
+		player.global_transform.basis = Basis.from_euler(e)
+		cam.call("_process", 0.016)
+		var b := cam.global_transform.basis
+		fp = player.call("get_first_person_transform")
+		_check(_is_orthonormal(b, 0.01), "assetto %s: basis ortonormale" % e)
+		_check((-b.z).dot(-fp.basis.z) > 0.99, "assetto %s: allineata agli occhi (%.4f)" % [e, (-b.z).dot(-fp.basis.z)])
+		_check(cam.global_position.distance_to(fp.origin) < 0.001, "assetto %s: posizione sugli occhi" % e)
+	# Urto in prima persona: scossa e flash restano attivi.
+	player.emit_signal("collided", 4.0, 0.4, "Test")
+	_check(float(cam.call("get_impact_shake")) > 0.1, "1a persona: scossa da urto")
+	_check(float((visor as Object).call("get_impact_flash")) > 0.2, "1a persona: flash sul visore")
+	var fp2: Transform3D = player.call("get_first_person_transform")
+	cam.call("_process", 0.016)
+	_check(cam.global_transform.basis.is_finite(), "scossa: basis finita")
+	# Di nuovo V -> terza persona dietro al pilota.
+	cam.call("_unhandled_input", _key(KEY_V, KEY_V))
+	_check(int(cam.get("camera_mode")) == 0, "V di nuovo: terza persona")
+	_check(helmet.visible and not bool(player.get("is_first_person_active")), "3a persona: casco visibile")
+	_check(not bool((visor as Object).get("first_person_mode")), "3a persona: visore normale")
+	_check(cam.global_position.distance_to(player.global_position) > 5.0, "3a persona: camera dietro al pilota")
+	_approx(float(cam.call("target_fov_for_speed", 0.0)), 68.0, 0.0001, "FOV 3a persona invariato")
+	var hint := hud.get_node_or_null("HudRoot/HintLabel") as Label
+	_check(hint != null and hint.text.contains("V view"), "aiuto con V view")
+	_check(hint != null and hint.get_combined_minimum_size().x <= 884.0, "riga di aiuto entro 884 px (%.0f)" % hint.get_combined_minimum_size().x)
+	player.call("respawn")

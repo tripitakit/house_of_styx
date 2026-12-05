@@ -48,6 +48,7 @@ Alternatively, open `godot_project/project.godot` in the Godot editor and press 
 | SHIFT (hold) | thrust boost to 100% |
 | B | emergency balloon |
 | SPACE / F | dock / take off |
+| V | first / third person view |
 | TAB | next target |
 | R | respawn |
 | ESC | pause |

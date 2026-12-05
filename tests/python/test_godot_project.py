@@ -3818,3 +3818,153 @@ def test_beacon_mast_off_chase_camera_line():
     assert abs(mz) > 3.0
     # Dentro il bordo del pad, lontano dal blocco serbatoi (z <= -11.1) e dal corridoio +X.
     assert math.hypot(mx, mz) < 10.0 and mz > 0.0 and mx < 0.0
+
+
+# --- Iterazione: prima persona (tasto V) e visore del casco ---
+
+def test_toggle_camera_input():
+    proj = read("project.godot")
+    block = proj[proj.index("toggle_camera={"):]
+    block = block[:block.index("\n}\n")]
+    assert '"physical_keycode":86' in block
+    assert '"toggle_camera": [KEY_V]' in read("src/main.gd")
+
+
+def test_first_person_player_source():
+    text = read("src/player_controller.gd")
+    assert "const FIRST_PERSON_EYE_LOCAL: Vector3 = Vector3(0.0, 0.04, -0.22)" in text
+    assert re.search(r"(?m)^var is_first_person_active: bool = false", text)
+    fp = func_body(text, "get_first_person_transform")
+    assert "xform * FIRST_PERSON_EYE_LOCAL" in fp and "xform.basis.orthonormalized()" in fp and "is_finite()" in fp
+    view = func_body(text, "set_first_person_view")
+    assert "_helmet_root.visible = not enabled" in view and "is_first_person_active = enabled" in view
+
+
+def test_chase_camera_first_person_source():
+    text = read("src/chase_camera.gd")
+    c = gd_constants("src/chase_camera.gd")
+    assert "enum CameraMode { THIRD_PERSON, FIRST_PERSON }" in text
+    assert "signal mode_changed(new_mode: int)" in text
+    assert c["FIRST_PERSON_SHAKE_ANGLE"] == 0.014
+    assert "@export var first_person_base_fov: float = 76.0" in text and "@export var first_person_max_fov: float = 98.0" in text
+    assert "@export var base_fov: float = 68.0" in text and "@export var max_fov: float = 92.0" in text
+    mode = func_body(text, "set_camera_mode")
+    assert '"set_first_person_view"' in mode and "snap_to_target()" in mode and "mode_changed.emit(camera_mode)" in mode
+    unh = func_body(text, "_unhandled_input")
+    assert "get_tree().paused" in unh and '"toggle_camera"' in unh and "KEY_V" in unh and "set_input_as_handled()" in unh
+    proc = func_body(text, "_process")
+    assert "first_person_basis(fp.basis, FIRST_PERSON_SHAKE_ANGLE * (_shake_strength + _impact_shake), sx, sy)" in proc
+    snap = func_body(text, "snap_to_target")
+    assert "is_first_person()" in snap and "fp.origin" in snap
+    assert '"set_first_person_view"' in func_body(text, "set_target")
+
+
+def _rot(axis, a):
+    c, s_ = math.cos(a), math.sin(a)
+    if axis == "y":
+        return [[c, 0, s_], [0, 1, 0], [-s_, 0, c]]
+    return [[1, 0, 0], [0, c, -s_], [0, s_, c]]
+
+
+def _mm(a, b):
+    return [[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+
+
+def first_person_basis_replica(eye, amp, sx, sy):
+    f = lambda v: 0.0 if (v != v or v in (float("inf"), float("-inf"))) else v
+    a = f(amp)
+    return _mm(_mm(eye, _rot("y", f(sx) * a)), _rot("x", f(sy) * a))
+
+
+@pytest.mark.parametrize("eye_angles", [(0, 0), (math.pi / 2, 0), (-math.pi / 2, 0.4), (0.3, math.pi)])
+@pytest.mark.parametrize("amp,sx,sy", [(0.0, 1.0, 1.0), (0.02, 1.5, -1.2), (float("nan"), 1.0, float("inf"))])
+def test_first_person_basis_replica(eye_angles, amp, sx, sy):
+    eye = _mm(_rot("x", eye_angles[0]), _rot("y", eye_angles[1]))
+    b = first_person_basis_replica(eye, amp, sx, sy)
+    cols = [[b[r][c] for r in range(3)] for c in range(3)]
+    for i in range(3):
+        assert math.isclose(sum(v * v for v in cols[i]), 1.0, abs_tol=1e-9)
+        for j in range(i + 1, 3):
+            assert abs(sum(cols[i][k] * cols[j][k] for k in range(3))) < 1e-9
+    fwd_eye = [-eye[r][2] for r in range(3)]
+    fwd = [-b[r][2] for r in range(3)]
+    assert sum(x * y for x, y in zip(fwd, fwd_eye)) > 0.998
+
+
+def sun_glint(pitch, alt):
+    f = lambda v, d: d if (v != v or v in (float("inf"), float("-inf"))) else v
+    p, a = f(pitch, 0.0), f(alt, 52.0)
+    alt_k = min(max((a - 44.0) / 18.0, 0.2), 1.0)
+    look_k = min(max(0.45 + math.sin(math.radians(min(max(p, -60.0), 75.0))) * 0.55, 0.15), 1.0)
+    return min(max(alt_k * look_k, 0.0), 1.0)
+
+
+@pytest.mark.parametrize("pitch", [-90.0, -30.0, 0.0, 30.0, 75.0, 90.0, float("nan")])
+@pytest.mark.parametrize("alt", [40.0, 52.0, 62.0, 70.0, float("inf")])
+def test_sun_glint_replica(pitch, alt):
+    g = sun_glint(pitch, alt)
+    assert 0.0 <= g <= 1.0
+    assert sun_glint(pitch, alt) == g
+
+
+def test_sun_glint_source_and_trend():
+    body = func_body(read("src/visor_overlay.gd"), "compute_sun_glint")
+    assert "clampf((a - 44.0) / 18.0, 0.2, 1.0)" in body
+    assert "clampf(0.45 + sin(deg_to_rad(clampf(p, -60.0, 75.0))) * 0.55, 0.15, 1.0)" in body
+    assert sun_glint(30.0, 62.0) > sun_glint(30.0, 46.0) and sun_glint(40.0, 55.0) > sun_glint(-40.0, 55.0)
+
+
+def test_visor_overlay_first_person_source():
+    text = read("src/visor_overlay.gd")
+    for v in ("var first_person_mode: bool = false", "var helmet_pitch_rad: float = 0.0",
+              "var helmet_roll_rad: float = 0.0", "var sun_glint: float = 0.5"):
+        assert v in text, v
+    apply = func_body(text, "_apply_state")
+    for p in ('"helmet_visor", 1.0 if first_person_mode else 0.0', '"helmet_pitch_rad"', '"helmet_roll_rad"', '"sun_glint"'):
+        assert p in apply, p
+    assert "var active := _impact_flash > 0.0 or first_person_mode" in apply
+    state = func_body(text, "compute_visor_state")
+    for k in ('"heat_intensity"', '"acid_intensity"', '"hypoxia_intensity"', '"flash_intensity"'):
+        assert k in state
+    assert state.count('": ') == 4, "compute_visor_state: sempre 4 chiavi"
+
+
+def test_helmet_visor_shader():
+    sh = read("shaders/visor_effects.gdshader")
+    assert "sampler2D" not in sh and "texture(" not in sh
+    for u in ("heat_intensity", "acid_intensity", "hypoxia_intensity", "flash_intensity"):
+        assert "uniform float %s : hint_range(0.0, 1.0) = 0.0;" % u in sh
+    assert "uniform float time_s = 0.0;" in sh
+    assert "uniform float helmet_visor : hint_range(0.0, 1.0) = 0.0;" in sh
+    assert "uniform float helmet_pitch_rad = 0.0;" in sh and "uniform float helmet_roll_rad = 0.0;" in sh
+    assert "uniform float sun_glint : hint_range(0.0, 1.0) = 0.0;" in sh
+    assert "float r_visor = length(p * vec2(0.92, 1.05));" in sh
+    assert sh.count("if (helmet_visor > 0.001)") == 2
+    assert "cos(-helmet_roll_rad)" in sh and "clamp(helmet_pitch_rad, -1.2, 1.2) * 0.28" in sh
+    # Cornice discreta (richiesta utente): solo negli angoli estremi, mai opaca.
+    assert "float frame = smoothstep(1.06, 1.38, r_visor);" in sh
+    assert "helmet_visor * frame * 0.5" in sh
+    assert "helmet_visor * arc * glint * 0.22" in sh and "helmet_visor * low * 0.14" in sh
+
+
+def frame_alpha(px, py):
+    rv = math.hypot(px * 0.92, py * 1.05)
+    t = min(max((rv - 1.06) / (1.38 - 1.06), 0.0), 1.0)
+    return t * t * (3 - 2 * t) * 0.5
+
+
+def test_helmet_frame_leaves_world_visible():
+    # Centro, bordi laterali e alto/basso a meta' schermo: nessuna cornice.
+    for px, py in [(0, 0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (0.7, 0.7)]:
+        assert frame_alpha(px, py) < 0.01, (px, py)
+    # Angoli estremi: ombra parziale, mai piena.
+    assert 0.2 < frame_alpha(1.0, 1.0) <= 0.5
+
+
+def test_hud_camera_mode_wiring():
+    hud = read("src/hud_controller.gd")
+    setup = func_body(hud, "setup")
+    assert '"mode_changed"' in setup and "_on_camera_mode_changed" in setup
+    cb = func_body(hud, "_on_camera_mode_changed")
+    assert "visor_overlay.set_first_person_mode(mode == 1)" in cb
+    assert "SPACE/F dock/take off  V view  R respawn" in hud

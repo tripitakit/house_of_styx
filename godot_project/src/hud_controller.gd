@@ -81,6 +81,12 @@ func setup(player_node: Node3D, camera_node: Camera3D, station_nodes: Array, cel
 	player = player_node
 	camera = camera_node
 	stations = station_nodes
+	# La camera notifica il cambio di vista: il visore del casco segue la prima persona.
+	if camera != null and camera.has_signal("mode_changed"):
+		if not camera.is_connected("mode_changed", _on_camera_mode_changed):
+			camera.connect("mode_changed", _on_camera_mode_changed)
+		var m: Variant = camera.get("camera_mode")
+		_on_camera_mode_changed(int(m) if m != null else 0)
 	for m in _markers:
 		m.queue_free()
 	_markers.clear()
@@ -97,6 +103,11 @@ func setup(player_node: Node3D, camera_node: Camera3D, station_nodes: Array, cel
 	if pause_menu != null:
 		_root.move_child(pause_menu, _root.get_child_count() - 1)
 	_build_nav_targets()
+
+
+func _on_camera_mode_changed(mode: int) -> void:
+	if visor_overlay != null:
+		visor_overlay.set_first_person_mode(mode == 1)
 
 
 func setup_audio(audio_node: Node) -> void:
@@ -449,7 +460,7 @@ func _build() -> void:
 
 	_hint_label = _make_label(13, Color(1.0, 1.0, 1.0, 0.75))
 	_hint_label.name = "HintLabel"
-	_hint_label.text = "W/S pitch  A/D roll  1-0/\\ thrust (SHIFT 100%)  B balloon  SPACE/F dock/take off  R respawn  TAB target  ESC pause\nBelow 44 km = overheating | Above ~64 km = rarefaction stall"
+	_hint_label.text = "W/S pitch  A/D roll  1-0/\\ thrust (SHIFT 100%)  B balloon  SPACE/F dock/take off  V view  R respawn  TAB target  ESC pause\nBelow 44 km = overheating | Above ~64 km = rarefaction stall"
 	_root.add_child(_hint_label)
 	_place(_hint_label, Control.PRESET_BOTTOM_LEFT, 16.0, -52.0, 900.0, -12.0)
 

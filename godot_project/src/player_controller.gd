@@ -69,6 +69,8 @@ var balloon_active: bool = false
 var thrust_ratio: float = 0.0
 ## Potenza motore persistente scelta con 1..9 / 0 (100%) e spenta con '\'. Shift da' un impulso al 100%.
 var throttle_preset: float = 0.0
+## Vista in prima persona attiva (casco nascosto per non occludere la camera).
+var is_first_person_active: bool = false
 var current_station: Node3D = null
 var last_station: Node3D = null
 var pad_zone_station: Node3D = null
@@ -800,6 +802,28 @@ func _build_leg(suit_root: Node3D, side: float, suit_mat: Material, brass: Mater
 	_leg_pivots.append(hip)
 	_knee_pivots.append(knee)
 	_ankle_pivots.append(ankle)
+
+
+## Punto di vista degli occhi nel sistema locale del casco (davanti al centro, sotto la visiera).
+const FIRST_PERSON_EYE_LOCAL: Vector3 = Vector3(0.0, 0.04, -0.22)
+
+
+## Trasformata globale degli occhi del pilota: segue il casco (e quindi assetto e animazioni).
+func get_first_person_transform() -> Transform3D:
+	if _helmet_root != null and is_instance_valid(_helmet_root):
+		var xform := _helmet_root.global_transform if _helmet_root.is_inside_tree() else _helmet_root.transform
+		var origin := xform * FIRST_PERSON_EYE_LOCAL
+		var basis := xform.basis.orthonormalized()
+		if origin.is_finite() and basis.is_finite():
+			return Transform3D(basis, origin)
+	return global_transform if is_inside_tree() else transform
+
+
+## In prima persona il guscio del casco sparisce: la camera e' dentro di esso.
+func set_first_person_view(enabled: bool) -> void:
+	is_first_person_active = enabled
+	if _helmet_root != null and is_instance_valid(_helmet_root):
+		_helmet_root.visible = not enabled
 
 
 ## Casco pressurizzato con anello d'ottone e visiera argentata altamente riflettente.

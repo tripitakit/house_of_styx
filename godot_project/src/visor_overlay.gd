@@ -3,6 +3,8 @@ extends Control
 ## Effetti sul visore della tuta: vignetta termica, gocce di acido solforico, tunnel da
 ## ipossia e lampo dei fulmini. Le intensita' [0, 1] si calcolano in modo puro con
 ## compute_visor_state(); visor_effects.gdshader le disegna solo ai bordi dello schermo.
+## In prima persona aggiunge la cornice del casco e i riflessi del vetro curvo, che
+## scorrono con beccheggio e rollio (helmet_pitch_rad, helmet_roll_rad, sun_glint).
 
 const VISOR_SHADER := preload("res://shaders/visor_effects.gdshader")
 
@@ -26,6 +28,11 @@ var last_state: Dictionary = {
 	"hypoxia_intensity": 0.0,
 	"flash_intensity": 0.0,
 }
+
+var first_person_mode: bool = false
+var helmet_pitch_rad: float = 0.0
+var helmet_roll_rad: float = 0.0
+var sun_glint: float = 0.5
 
 var _time: float = 0.0
 ## Lampo d'urto corrente: si somma al lampo dei fulmini senza toccare compute_visor_state().
@@ -58,7 +65,26 @@ func update_from_telemetry(data: Dictionary, delta: float) -> void:
 		if _impact_flash < 0.002:
 			_impact_flash = 0.0
 	last_state = compute_visor_state(data, _time)
+	var pitch_deg := _num(data.get("pitch_deg", 0.0), 0.0)
+	helmet_pitch_rad = deg_to_rad(pitch_deg)
+	helmet_roll_rad = deg_to_rad(_num(data.get("roll_deg", 0.0), 0.0))
+	sun_glint = compute_sun_glint(pitch_deg, _num(data.get("alt_km", 52.0), 52.0))
 	_apply_state()
+
+
+## Visore del casco in prima persona: attiva cornice e riflessi dello shader.
+func set_first_person_mode(enabled: bool) -> void:
+	first_person_mode = enabled
+	_apply_state()
+
+
+## Intensita' [0, 1] del riflesso solare sul vetro: piu' forte in quota e col muso in su.
+static func compute_sun_glint(pitch_deg: float, alt_km: float) -> float:
+	var p := _num(pitch_deg, 0.0)
+	var a := _num(alt_km, 52.0)
+	var alt_k := clampf((a - 44.0) / 18.0, 0.2, 1.0)
+	var look_k := clampf(0.45 + sin(deg_to_rad(clampf(p, -60.0, 75.0))) * 0.55, 0.15, 1.0)
+	return clampf(alt_k * look_k, 0.0, 1.0)
 
 
 ## Intensita' degli effetti del visore dalla telemetria (pura, deterministica, senza NaN).
@@ -107,7 +133,11 @@ func _apply_state() -> void:
 	shader_material.set_shader_parameter("flash_intensity",
 		clampf(maxf(float(last_state.get("flash_intensity", 0.0)), _impact_flash), 0.0, 1.0))
 	shader_material.set_shader_parameter("time_s", _time)
-	var active := _impact_flash > 0.0
+	shader_material.set_shader_parameter("helmet_visor", 1.0 if first_person_mode else 0.0)
+	shader_material.set_shader_parameter("helmet_pitch_rad", _num(helmet_pitch_rad, 0.0))
+	shader_material.set_shader_parameter("helmet_roll_rad", _num(helmet_roll_rad, 0.0))
+	shader_material.set_shader_parameter("sun_glint", clampf(_num(sun_glint, 0.0), 0.0, 1.0))
+	var active := _impact_flash > 0.0 or first_person_mode
 	for key in last_state.keys():
 		active = active or float(last_state[key]) > 0.0
 	overlay_rect.visible = active
