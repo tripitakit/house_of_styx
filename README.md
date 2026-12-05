@@ -9,7 +9,7 @@ The setting is inspired by the novel *The House of Styx* by Derek Künsken.
 
 Graphics, audio and animations are all procedural: the project uses no external assets.
 
-![Flying toward Causapscal-des-Vents at 61.8 km](docs/screenshots/volo_causapscal_des_vents.png)
+![Flying toward Causapscal-des-Vents at 61.9 km](docs/screenshots/volo_causapscal_des_vents.png)
 
 *Flying toward Causapscal-des-Vents, the administrative aerostat at 61.5 km (alpha build screenshot).*
 
