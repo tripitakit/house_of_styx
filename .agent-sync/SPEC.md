@@ -1,34 +1,23 @@
-# SPEC: Usura Acido -50%, Danni alle Ali fino a Rottura Totale e Riparazione solo su Habitat
+# SPEC: Motore a Micro-Turbina (White Noise Filtrato) e Sibilo d'Aria ad Alta Risonanza
 
 ## Obiettivo
-Realizzare i tre bilanciamenti e sistemi richiesti dall'utente:
+Sostituire l'attuale timbro grave/ronzante del motore (effetto aspirapolvere a `180..420 Hz` con modulazione lenta `0.25x`) e il solo vento passa-basso (`<= 380 Hz`) in `ProceduralAudio` con una sintesi fedele ai requisiti:
 
-1. **Usura da acido piu' lenta del 50% (`SuitSystems`):**
-   - Dimezzare `ACID_WEAR_RATE` da `0.5` a **`0.25`** (`%/s` a `acid_intensity = 1.0`, quindi `400 s` invece di `200 s` per arrivare al 100%).
-2. **Danni progressivi alle ali dopo le collisioni fino a rottura totale (`SuitSystems`, `FlightPhysics`, `PlayerController`, `FlightEffects`, `HudController`, `CockpitDashboard`):**
-   - Introdurre `wing_integrity` (`0.0..100.0`, inizializzato e resettato a `100.0`) su `SuitSystems`.
-   - Ogni collisione non lieve (`effective_speed_ms >= IMPACT_SAFE_SPEED_MS = 6.0`) riduce `wing_integrity` in proporzione alla severita' dell'urto (`WING_DAMAGE_MIN = 12.0` .. `WING_DAMAGE_MAX = 70.0`), con moltiplicatore `WING_HIT_MULTIPLIER = 1.35` quando l'urto avviene sul `WingCollider` (rilevato tramite `col.get_local_shape() == _wing_collider`); un impatto letale (`>= 38.0 m/s`) porta `wing_integrity = 0.0`.
-   - **Effetto aerodinamico:** quando le ali si danneggiano, la portanza e lo smorzamento laterale calano proporzionalmente (`wing_lift_scale(wing_integrity_ratio)`); a **rottura totale (`wing_integrity <= 0.0`)** le ali non producono piu' portanza (`lift_force = 0.0`), l'autorita' di rollio/beccheggio cala al `35%`, `_wing_collider` si disattiva (niente urti fantasma larghi `5.4 m`), le scie alari (`FlightEffects`) si spengono, ma il pilota puo' comunque salvarsi aprendo il pallone `[B]` e usando il motore.
-   - **Feedback visivo e HUD:** visualizzazione progressiva su entrambi i nodi ala (`WingLeft`/`WingRight` e relative sezioni/primarie): intatte `>= 75%`, remiganti perse `< 75%`, sezioni esterne/medie perse `< 40%`, ali completamente assenti (`visible = false`) a rottura totale `<= 0%`. Telemetria, allarmi HUD (`WING DAMAGE` / `WINGS BROKEN - deploy balloon [B] & dock at habitat`) e lettura compatta `WINGS %.0f%%` nel pannello strumenti `CockpitDashboard`.
-3. **Riparazione delle ali solo attraccando agli habitat (`EcosystemModel` + `SuitSystems`):**
-   - Aggiungere `"wing_repair"` ai profili di rifornimento:
-     - `PROFILE_HABITAT`: `"wing_repair": 1.0` (ripara a `WING_REPAIR_RATE = 30.0 %/s`).
-     - `PROFILE_TRAWLER`: `"wing_repair": 0.0` (nessuna riparazione ali sui trawler).
-     - `PROFILE_WILD_FLOATER`: `"wing_repair": 0.0` (nessuna riparazione ali sui wild floater).
-   - Quando le ali vengono riparate su un habitat, visuale, fisica di volo e `_wing_collider` tornano operativi al decollo (`launch()`).
+1. **Piccolo motore a turbina da white noise filtrato:**
+   - Eliminare la fondamentale bassa `180..420 Hz`, la quinta grave `_fifth_phase`, la modulazione a pale `_prop_phase` (`blades`) e il semplice passa-basso `_fan_lp`.
+   - Sintetizzare la piccola turbina tramite **white noise filtrato** con filtri **ZDF/Cytomic State-Variable Band-Pass (`_svf_bp_coeffs`)**:
+     - **Flusso d'aria/ugello** (`_engine_jet_svf`): passa-banda moderato (`ENGINE_JET_Q = 1.6`) centrato tra `ENGINE_JET_FREQ_MIN = 620.0` Hz e `ENGINE_JET_FREQ_MAX = 1750.0` Hz in funzione di `load`.
+     - **Sibilio del compressore ad alta risonanza** (`_engine_wh1_svf` + armonica superiore `_engine_wh2_svf`): white noise attraverso passa-banda risonanti ad alto fattore di merito (`ENGINE_WHINE_Q = 15.0` a `freq = 880..2900 Hz`, `ENGINE_WHINE2_Q = 11.0` a `min(freq * 1.9, rate * 0.42)`), piu' una componente sinusoidale pulita e leggera (`0.10`) alla frequenza di turbina per dare definizione tonale al variare della spinta, senza suoni gravi da elettrodomestico.
+2. **Sibilo dell'aria sui toni alti con molta risonanza:**
+   - Mantenere un corpo d'aria ovattato piu' leggero (`_wind_lp2` tra `WIND_CUTOFF_MIN_HZ = 110.0` e `WIND_CUTOFF_MAX_HZ = 340.0` Hz con `WIND_BODY_GAIN = 0.28`), cosi' l'aria ha comunque peso fisico.
+   - Aggiungere **due risonatori passa-banda ZDF ad altissima risonanza** alimentati dal white noise su **toni acuti** (`1350..3100 Hz` con `WIND_WHISTLE1_Q = 18.0`, e `2350..4500 Hz` con `WIND_WHISTLE2_Q = 24.0`), con modulazione organica lenta (`_whistle_lfo1`, `_whistle_lfo2` guidati da `turbulence` e `wind_amt`) di frequenza centrale (`±11..13%`) e ampiezza delle raffiche per produrre veri effetti di **sibili modulati dal vento e dalla velocita'**.
 
 ---
 
 ## File coinvolti
 
 ### File applicativi
-- `godot_project/src/suit_systems.gd`
-- `godot_project/src/ecosystem_model.gd`
-- `godot_project/src/flight_physics.gd`
-- `godot_project/src/player_controller.gd`
-- `godot_project/src/flight_effects.gd`
-- `godot_project/src/hud_controller.gd`
-- `godot_project/src/cockpit_dashboard.gd`
+- `godot_project/src/procedural_audio.gd`
 
 ### File di test
 - `godot_project/tests/test_runner.gd`
@@ -36,124 +25,108 @@ Realizzare i tre bilanciamenti e sistemi richiesti dall'utente:
 
 ---
 
-## Architettura & Interfacce
+## Architettura & Interfacce (`godot_project/src/procedural_audio.gd`)
 
-### 1. `SuitSystems` (`godot_project/src/suit_systems.gd`)
-Costanti aggiornate/nuove:
+### 1. Costanti aggiornate/nuove
+Motore a turbina:
 ```gdscript
-const ACID_WEAR_RATE: float = 0.25
-const WING_DAMAGE_MIN: float = 12.0
-const WING_DAMAGE_MAX: float = 70.0
-const WING_HIT_MULTIPLIER: float = 1.35
-const WING_REPAIR_RATE: float = 30.0
+const ENGINE_FREQ_MIN: float = 880.0
+const ENGINE_FREQ_MAX: float = 2900.0
+const ENGINE_JET_FREQ_MIN: float = 620.0
+const ENGINE_JET_FREQ_MAX: float = 1750.0
+const ENGINE_JET_Q: float = 1.6
+const ENGINE_WHINE_Q: float = 15.0
+const ENGINE_WHINE2_Q: float = 11.0
+const ENGINE_MAX_AMP: float = 0.16
+const ENGINE_SMOOTH_RATE: float = 6.5
 ```
-Campo e metodi:
+Vento + sibilo ad alta risonanza:
 ```gdscript
-var wing_integrity: float = 100.0
+const WIND_BODY_GAIN: float = 0.28
+const WIND_CUTOFF_MIN_HZ: float = 110.0
+const WIND_CUTOFF_MAX_HZ: float = 340.0
+const WIND_WHISTLE1_MIN_HZ: float = 1350.0
+const WIND_WHISTLE1_MAX_HZ: float = 3100.0
+const WIND_WHISTLE1_Q: float = 18.0
+const WIND_WHISTLE2_MIN_HZ: float = 2350.0
+const WIND_WHISTLE2_MAX_HZ: float = 4500.0
+const WIND_WHISTLE2_Q: float = 24.0
+const WIND_WHISTLE_GAIN: float = 0.48
 ```
-- `reset()`: imposta `wing_integrity = RESOURCE_MAX`.
-- `is_wings_broken() -> bool`: `return wing_integrity <= 0.0`.
-- `wing_health_ratio() -> float`: `return clampf(wing_integrity / RESOURCE_MAX, 0.0, 1.0)`.
-- `refuel(dt, rate_multiplier = 1.0, profile = {})`: aggiunge `wing_integrity = clampf(wing_integrity + WING_REPAIR_RATE * k * _profile_rate(profile, "wing_repair"), 0.0, RESOURCE_MAX)`. (Con `{}` -> `_profile_rate` ritorna `1.0`, preservando la baseline habitat).
-- `apply_impact(effective_speed_ms: float, wing_hit: bool = false) -> Dictionary`:
-  - Sotto `IMPACT_SAFE_SPEED_MS` (`6.0 m/s`): invariato `{"damaged": false, "severity": 0.0, "lethal": false, "wing_damage": 0.0, "wings_broken": is_wings_broken()}`.
-  - Da `IMPACT_LETHAL_SPEED_MS` (`38.0 m/s`): `acid_wear = RESOURCE_MAX`, `wing_integrity = 0.0`, `status = Status.IMPACT`, ritorna anche `"wing_damage"` e `"wings_broken": true`.
-  - Tra `6.0` e `38.0 m/s`: calcola `sev`, danneggia `acid_wear`, `oxygen`, `energy` come prima **e** riduce `wing_integrity` di `lerpf(WING_DAMAGE_MIN, WING_DAMAGE_MAX, sev) * (WING_HIT_MULTIPLIER if wing_hit else 1.0)` (clamp a `0.0`). Ritorna `wing_damage` effettivo applicato e `wings_broken: is_wings_broken()`.
+(Rimuovere le vecchie `ENGINE_AIR_CUTOFF_HZ` e `WIND_MAX_GAIN` se sostituite dalle costanti sopra, insieme agli stati obsoleti `_fifth_phase`, `_prop_phase`, `_fan_lp`.)
 
-### 2. `EcosystemModel` (`godot_project/src/ecosystem_model.gd`)
-Aggiornare i profili:
+### 2. Stato filtri SVF (zero allocazioni nel loop audio)
+Aggiungere i campi `Vector2` (`x = ic1eq`, `y = ic2eq`) e fasi LFO:
 ```gdscript
-const PROFILE_WILD_FLOATER: Dictionary = {"energy": 0.0, "oxygen": 0.6, "balloon_gas": 0.45, "cooling": 0.5, "acid_repair": 0.0, "wing_repair": 0.0}
-const PROFILE_TRAWLER: Dictionary = {"energy": 0.65, "oxygen": 0.85, "balloon_gas": 0.85, "cooling": 0.8, "acid_repair": 0.6, "wing_repair": 0.0}
-const PROFILE_HABITAT: Dictionary = {"energy": 1.0, "oxygen": 1.0, "balloon_gas": 1.0, "cooling": 1.0, "acid_repair": 1.0, "wing_repair": 1.0}
+var _wind_wh1_svf: Vector2 = Vector2.ZERO
+var _wind_wh2_svf: Vector2 = Vector2.ZERO
+var _whistle_lfo1: float = 0.0
+var _whistle_lfo2: float = 0.0
+var _engine_jet_svf: Vector2 = Vector2.ZERO
+var _engine_wh1_svf: Vector2 = Vector2.ZERO
+var _engine_wh2_svf: Vector2 = Vector2.ZERO
 ```
 
-### 3. `FlightPhysics` (`godot_project/src/flight_physics.gd`)
-Aggiungere costante, helper puro e parametro opzionale (default `1.0` per compatibilita'):
+### 3. Helper DSP puro `svf_bp_coeffs`
+Filtro Cytomic / ZDF State-Variable Filter incondizionatamente stabile per qualsiasi `Q >= 0.5` e `fc < rate * 0.42`:
 ```gdscript
-const BROKEN_WING_SIDE_DRAG_FACTOR: float = 0.25
-
-static func wing_lift_scale(wing_integrity_ratio: float) -> float:
-	if is_nan(wing_integrity_ratio) or is_inf(wing_integrity_ratio):
-		return 1.0
-	return clampf(wing_integrity_ratio, 0.0, 1.0)
+## Coefficienti ZDF/Cytomic bandpass (a1, a2, a3, k) normalizzati a 0 dB alla risonanza.
+static func svf_bp_coeffs(fc_hz: float, q: float, rate: float) -> Vector4:
+	var sr := maxf(rate, 1000.0)
+	var fc := clampf(fc_hz, 20.0, sr * 0.42)
+	var g := tan(PI * fc / sr)
+	var k := 1.0 / maxf(q, 0.5)
+	var a1 := 1.0 / (1.0 + g * (g + k))
+	var a2 := g * a1
+	return Vector4(a1, a2, g * a2, k)
 ```
-Aggiornare la firma di `compute_step`:
+Passaggio per campione su una coppia di stato `st: Vector2`:
 ```gdscript
-func compute_step(
-	velocity: Vector3,
-	basis: Basis,
-	atmo: Dictionary,
-	thrust_input: float,
-	balloon_active: bool,
-	dt: float,
-	extra_wind: Vector3 = Vector3.ZERO,
-	wing_integrity_ratio: float = 1.0
-) -> Dictionary
+var v3 := x - st.y
+var v1 := c.x * st.x + c.y * v3
+var v2 := st.y + c.y * st.x + c.z * v3
+st.x = 2.0 * v1 - st.x
+st.y = 2.0 * v2 - st.y
+# Uscita bandpass normalizzata: c.w * v1
 ```
-- Calcolare `var wing_k := wing_lift_scale(wing_integrity_ratio)`.
-- Scalare `lift *= wing_k` (a `wing_k == 0.0` -> `lift == 0.0`!).
-- Scalare la resistenza laterale d'ala `side_drag *= lerpf(BROKEN_WING_SIDE_DRAG_FACTOR, 1.0, wing_k)` e lo stallo AoA attivo solo se `wing_k > 0.0` (senza ali non c'e' stallo alare, si cade solo per gravita'/balistica!).
-- Includere `"wing_lift_scale": wing_k` nel dizionario ritornato.
+Nota sicurezza numerica: usare sempre una funzione o un passo inline con `Vector4` e aggiornamento diretto della variabile `Vector2` dello stato (nessun dizionario o array allocato per campione!), e mantenere invariata la protezione finale `NaN/INF` + `clampf(v, -1.0, 1.0)`.
 
-### 4. `PlayerController` & `FlightEffects` (`player_controller.gd`, `flight_effects.gd`)
-In `PlayerController`:
-- Costanti visuali/controllo:
-  ```gdscript
-  const BROKEN_WING_CONTROL_SCALE: float = 0.35
-  const WING_DAMAGE_PRIMARIES_PCT: float = 75.0
-  const WING_DAMAGE_OUTER_PCT: float = 40.0
-  ```
-- `_sync_wing_collider()`:
-  `_wing_collider.disabled = (state != FlightState.FLYING) or balloon_active or suit.is_wings_broken()`
-- In `_process_flying(delta, alt)`:
-  - Autorita' comandi `var ctrl_scale := BROKEN_WING_CONTROL_SCALE if suit.is_wings_broken() else 1.0` su `_pitch_input` e `_roll_input` + `auto_level_rate`.
-  - Passare `suit.wing_health_ratio()` come ultimo argomento a `physics.compute_step(...)`.
-- In `_resolve_collisions(pre_slide_vel)`:
-  - Tracciare `best_wing_hit := (col.get_local_shape() == _wing_collider)`.
-  - Passare `best_wing_hit` a `suit.apply_impact(eff, best_wing_hit)`.
-  - Subito dopo chiamare `_sync_wing_collider()` (se le ali si sono appena spezzate, il collider sparisce nello stesso frame!).
-  - Messaggi HUD chiari se `res["wings_broken"]` o `wing_damage > 0`.
-- In `dock_at(station, instant)`:
-  - Se `suit.wing_integrity < 100.0` e la stazione e' `trawler` o `wild_floater`, avvisare nel messaggio di attracco che le ali non si riparano li' (serve un habitat).
-- Nuova helper visuale `_update_wing_damage_visuals()` richiamata in `_update_visuals()` e `respawn()`:
-  - `var wi := suit.wing_integrity`
-  - `var wings_visible := wi > 0.0`
-  - Per entrambe `_wing_left` e `_wing_right`:
-    - `wing.visible = wings_visible`
-    - `WingSegment_0.visible = wings_visible`
-    - `WingSegment_1.visible = wi >= WING_DAMAGE_OUTER_PCT`
-    - `WingSegment_2.visible = wi >= WING_DAMAGE_OUTER_PCT`
-    - `Primaries.visible = wi >= WING_DAMAGE_PRIMARIES_PCT`
-- In `_emit_telemetry()`: aggiungere `"wing_integrity": suit.wing_integrity` e `"wings_broken": suit.is_wings_broken()`.
-
-In `FlightEffects`:
-- In `compute_trail_intensity(...)` / `update_effects(...)`:
-  Se `bool(data.get("wings_broken", false))`: `last_trail_intensity = 0.0` e chiamare `clear_trails()` (niente scie alari senza ali!).
-
-### 5. `HudController` & `CockpitDashboard` (`hud_controller.gd`, `cockpit_dashboard.gd`)
-In `HudController._update_alarms(data)`:
-- Se `bool(data.get("wings_broken", false))`: `"WINGS BROKEN - deploy balloon [B] & dock at habitat"`.
-- Altrimenti se `state == STATE_FLYING` e `float(data.get("wing_integrity", 100.0)) < 60.0`: `"WING DAMAGE (%.0f%%) - repair at habitat"`.
-- Se `state == STATE_DOCKED` su `wild_floater`/`trawler` con `wing_integrity < 99.5`: indicare nell'avviso che serve un habitat per riparare le ali.
-
-In `CockpitDashboard`:
-- Aggiungere `var wing_integrity: float = 100.0`, aggiornato in `update_from_telemetry(data)`.
-- Disegnare in `_draw_gauges()` sotto la lettura compatta della pressione (`PRESSURE_TEXT_X = 160.0`, `FLIGHT_ROW2_Y + 20.0`) la dicitura compatta colorata `WINGS %.0f%%` (verde/ambra/rosso in base alle soglie `75%` / `40%` / `0%`, senza alterare `flight_gauge_specs()` ne' `suit_gauge_specs()`).
+### 4. Sintesi in `synthesize_buffer(...)`
+- **Vento & Sibilo d'aria risonante:**
+  - `wind_amt` uguale a prima (`clampf(airspeed / 75.0 * 0.6 + wind_ms / 108.0 * 0.25 + turbulence * 0.1, 0.0, 1.0)`, `* 0.25` se `docked`).
+  - Corpo grave attenuato: `_wind_lp2 * wind_amt * WIND_BODY_GAIN`.
+  - LFO raffiche: `_whistle_lfo1 = fposmod(_whistle_lfo1 + (0.37 + 0.18 * clampf(turbulence, 0.0, 3.0)) * dt, 1.0)`, `_whistle_lfo2 = fposmod(_whistle_lfo2 + (0.23 + 0.11 * clampf(turbulence, 0.0, 3.0)) * dt, 1.0)`.
+  - Frequenze dei sibili:
+    - `gust := 0.5 + 0.5 * sin(TAU * _whistle_lfo1)`
+    - `wf1 := lerpf(WIND_WHISTLE1_MIN_HZ, WIND_WHISTLE1_MAX_HZ, wind_amt) * (0.90 + 0.13 * sin(TAU * _whistle_lfo1))`
+    - `wf2 := lerpf(WIND_WHISTLE2_MIN_HZ, WIND_WHISTLE2_MAX_HZ, wind_amt) * (0.91 + 0.11 * sin(TAU * _whistle_lfo2))`
+  - Passando `noise` nei due SVF (`WIND_WHISTLE1_Q = 18.0`, `WIND_WHISTLE2_Q = 24.0`):
+    - `var whistle := (bp1 * (0.45 + 0.55 * gust) + bp2 * (0.35 + 0.65 * (1.0 - gust)) * 0.75) * WIND_WHISTLE_GAIN * pow(wind_amt, 1.15)`
+    - `sample += _wind_lp2 * wind_amt * WIND_BODY_GAIN + whistle`
+- **Motore a micro-turbina (white noise filtrato):**
+  - Quando `_engine_smooth > 0.001`:
+    - `var load := clampf(_engine_smooth * density_k, 0.0, 1.0)`
+    - `var freq := lerpf(ENGINE_FREQ_MIN, ENGINE_FREQ_MAX, load)`
+    - `var jfreq := lerpf(ENGINE_JET_FREQ_MIN, ENGINE_JET_FREQ_MAX, load)`
+    - `jet = SVF(noise, jfreq, ENGINE_JET_Q)`
+    - `wh1 = SVF(noise, freq, ENGINE_WHINE_Q)`
+    - `wh2 = SVF(noise, minf(freq * 1.9, rate * 0.42), ENGINE_WHINE2_Q)`
+    - `_engine_phase = fposmod(_engine_phase + freq * dt, 1.0)`
+    - `var timbre := jet * 0.55 + wh1 * 1.55 + wh2 * 0.85 + sin(TAU * _engine_phase) * 0.10`
+    - `sample += timbre * ENGINE_MAX_AMP * _engine_smooth * density_k`
+- **Invariati:** allarme morbido (`ALARM_*`), tuoni (`THUNDER_*`), urto nel casco (`IMPACT_*`), `update_from_telemetry`, `set_master_volume`, `set_muted`.
 
 ---
 
 ## Criteri di Accettazione
 
-1. **Usura da acido -50%:**
-   - `SuitSystems.ACID_WEAR_RATE == 0.25`.
-   - Test unitario: `100 s` con `acid_intensity = 1.0` producono `25.0%` di `acid_wear` (la meta' rispetto a `0.5`).
-2. **Danni e rottura totale delle ali:**
-   - Urti `>= 6.0 m/s` riducono `wing_integrity` (e colpi sul `WingCollider` applicano `1.35x`); urti ripetuti o violenti portano `wing_integrity == 0.0` (`is_wings_broken() == true`).
-   - A rottura totale: `FlightPhysics.compute_step(..., 0.0)` ha `lift_force == 0.0`; `_wing_left/_wing_right` sono nascoste (e degradazione visiva intermedia sotto `75%` e `40%`); `_wing_collider.disabled == true`; `FlightEffects` interrompe le scie alari; allarme `WINGS BROKEN` mostrato sull'HUD e `wing_integrity` esposta in telemetria + `CockpitDashboard`.
-3. **Riparazione solo sugli habitat:**
-   - Attraccando su `wild_floater` o `trawler` (`wing_repair == 0.0`), `suit.wing_integrity` resta invariata (anche mentre su trawler energia, O2 e usura acida ricaricano).
-   - Attraccando su un `habitat` (`wing_repair == 1.0`), `wing_integrity` sale a `WING_REPAIR_RATE = 30.0 %/s` fino a `100.0`, ripristinando le ali visibili e riattivando `_wing_collider` al successivo `launch()`.
-4. **Suite verdi al 100%:**
-   - `godot --headless --path godot_project --script res://tests/test_runner.gd` -> zero fallimenti (aggiornando `suit_refuel_profiles` per la nuova chiave `"wing_repair"` e aggiungendo unit + scene test per acido -50%, danni/rottura ali e riparazione solo su habitat).
-   - `pytest -v tests/python/test_godot_project.py` -> zero fallimenti (aggiornando profili & aggiungendo repliche/assert per `ACID_WEAR_RATE == 0.25`, `wing_integrity`, `wing_lift_scale`, `WING_REPAIR_RATE`).
+1. **Motore a micro-turbina (white noise filtrato):**
+   - `ENGINE_FREQ_MIN == 880.0`, `ENGINE_FREQ_MAX == 2900.0`, `ENGINE_WHINE_Q >= 12.0`, nessuna modulazione lenta `0.25x` (`blades` rimosso) ne' fondamentale bassa `180..420 Hz`.
+   - Il motore rimane chiaramente udibile rispetto al silenzio (`rms_eng > rms_quiet * 2.0` e `< 0.22`), conserva attacco morbido (`rms_attack < rms_eng`), e ha contenuto spettrale significativamente piu' acuto e turbinoso (rapporto differenziale `hf_ratio` > vecchio motore grave, e cambio di spinta percepibile in frequenza tra `thrust = 0.2` e `thrust = 1.0`).
+2. **Sibilo dell'aria sui toni alti con alta risonanza:**
+   - `WIND_WHISTLE1_MIN_HZ >= 1200.0`, `WIND_WHISTLE1_Q >= 15.0`, `WIND_WHISTLE2_Q >= 20.0`, due risonatori SVF modulati da LFO su `noise`.
+   - In volo veloce (`airspeed = 70`, `wind_speed_ms = 100`, `turbulence = 1.5`) il vento e' udibile (`w.x > q.x * 2.0`), contenuto (`w.x < 0.14`) e presenta chiaro contenuto risonante nei toni alti (`w.y > 0.35`, superando nettamente il vecchio limite passa-basso `0.16`).
+3. **Suite verdi al 100%:**
+   - Aggiornare i test unitari e di contratto in `godot_project/tests/test_runner.gd` (`_test_audio_engine_alarm`, `_test_audio_helmet_wind`) e `tests/python/test_godot_project.py` (`test_procedural_audio_source`, `test_soft_alarm_and_engine_source`, `test_helmet_wind_constants_and_source`, `test_helmet_wind_quieter_replica` -> aggiornato per il nuovo modello SVF con sibili risonanti, piu' test su `svf_bp_coeffs`).
+   - `godot --headless --path godot_project --script res://tests/test_runner.gd` -> 0 fallimenti.
+   - `pytest -v tests/python/test_godot_project.py` -> 0 fallimenti.

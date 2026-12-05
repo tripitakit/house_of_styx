@@ -70,6 +70,7 @@ func _initialize() -> void:
 	_run("weather_lightning_deeps_vs_calm", _test_weather_lightning)
 	_run("physics_extra_wind", _test_physics_extra_wind)
 	_run("audio_synthesis", _test_audio_synthesis)
+	_run("audio_svf_bandpass", _test_audio_svf_bandpass)
 	_run("audio_helmet_wind", _test_audio_helmet_wind)
 	_run("radar_projection", _test_radar_projection)
 	_run("pilot_animator_poses", _test_pilot_animator_poses)
@@ -2500,8 +2501,9 @@ func _test_suit_relaxed_balance() -> void:
 
 func _test_audio_engine_alarm() -> void:
 	var A := ProceduralAudioScript
-	_approx(A.ENGINE_FREQ_MIN, 180.0, 0.0, "ENGINE_FREQ_MIN 180")
-	_approx(A.ENGINE_FREQ_MAX, 420.0, 0.0, "ENGINE_FREQ_MAX 420")
+	_approx(A.ENGINE_FREQ_MIN, 880.0, 0.0, "ENGINE_FREQ_MIN 880")
+	_approx(A.ENGINE_FREQ_MAX, 2900.0, 0.0, "ENGINE_FREQ_MAX 2900")
+	_check(A.ENGINE_WHINE_Q >= 12.0 and A.ENGINE_WHINE2_Q >= 8.0, "sibilo della turbina ad alta risonanza")
 	_check(A.ENGINE_MAX_AMP <= 0.16, "ENGINE_MAX_AMP <= 0.16")
 	_approx(A.ALARM_FREQ_MIN, 440.0, 0.0, "ALARM_FREQ_MIN 440")
 	_approx(A.ALARM_FREQ_MAX, 560.0, 0.0, "ALARM_FREQ_MAX 560")
@@ -2523,8 +2525,19 @@ func _test_audio_engine_alarm() -> void:
 	var b_eng: PackedFloat32Array = a_eng.call("synthesize_buffer", 22050, engine)
 	var rms_eng := A.rms(b_eng)
 	_check(_buffer_valid(b_eng), "campioni del motore finiti in [-1, 1]")
-	_check(rms_eng > rms_quiet * 1.4, "motore udibile (%.4f vs %.4f)" % [rms_eng, rms_quiet])
+	_check(rms_eng > rms_quiet * 2.0, "motore udibile (%.4f vs %.4f)" % [rms_eng, rms_quiet])
 	_check(rms_eng < 0.22, "motore contenuto a volume 0.35 (rms %.4f)" % rms_eng)
+	# Turbina: contenuto acuto e turbinoso (differenze tra campioni grandi rispetto all'rms).
+	var d_eng := 0.0
+	for i in range(1, b_eng.size()):
+		d_eng += (b_eng[i] - b_eng[i - 1]) * (b_eng[i] - b_eng[i - 1])
+	var hf_eng := sqrt(d_eng / float(b_eng.size() - 1)) / maxf(rms_eng, 0.000001)
+	_check(hf_eng > 0.4, "motore acuto da micro-turbina (rapporto %.3f > 0.4, il vecchio era ~0.13)" % hf_eng)
+	# Piu' spinta = tono piu' alto (passaggi per lo zero al secondo).
+	var zc_low := _zero_cross_rate(A, engine, 0.2)
+	var zc_high := _zero_cross_rate(A, engine, 1.0)
+	_check(zc_high > zc_low * 1.3, "spinta 1.0 piu' acuta di 0.2 (%.0f vs %.0f Hz)" % [zc_high, zc_low])
+	_check(zc_low > 800.0, "anche a spinta bassa il tono e' acuto (%.0f Hz)" % zc_low)
 	# Attacco morbido: il primo blocco breve e' piu' piano del regime.
 	var a_attack: Node = A.new()
 	var b_attack: PackedFloat32Array = a_attack.call("synthesize_buffer", 512, engine)
@@ -3864,10 +3877,55 @@ func _test_thunder_delay() -> void:
 	_approx(MainScript.thunder_delay_for_distance(NAN), 0.0, 0.0, "NaN gestito")
 
 
-## Vento ovattato dal casco: udibile in volo veloce, ma basso e scuro.
+## Passaggi per lo zero al secondo (~ frequenza dominante) del motore a una data spinta.
+func _zero_cross_rate(A: GDScript, base: Dictionary, thrust: float) -> float:
+	var data := base.duplicate()
+	data["thrust"] = thrust
+	var a: Node = A.new()
+	var b := PackedFloat32Array()
+	for k in range(3):
+		b = a.call("synthesize_buffer", 22050, data)
+	a.free()
+	var crossings := 0
+	for i in range(1, b.size()):
+		if (b[i - 1] < 0.0) != (b[i] < 0.0):
+			crossings += 1
+	return float(crossings) * 0.5 * 22050.0 / float(b.size())
+
+
+## Filtro passa-banda a variabili di stato: guadagno 1 sul centro, forte attenuazione lontano.
+func _test_audio_svf_bandpass() -> void:
+	var A := ProceduralAudioScript
+	var c: Vector4 = A.svf_bp_coeffs(2000.0, 15.0, 22050.0)
+	var g := tan(PI * 2000.0 / 22050.0)
+	_approx(c.w, 1.0 / 15.0, 0.000001, "k = 1/Q")
+	_approx(c.x, 1.0 / (1.0 + g * (g + c.w)), 0.000001, "a1 ZDF")
+	_approx(c.y, g * c.x, 0.000001, "a2 = g*a1")
+	_approx(c.z, g * c.y, 0.000001, "a3 = g*a2")
+	# Frequenza oltre Nyquist o Q assurdo: coefficienti comunque finiti.
+	for args: Array in [[1.0e9, 15.0], [-50.0, 15.0], [2000.0, 0.0], [2000.0, -3.0]]:
+		var cc: Vector4 = A.svf_bp_coeffs(args[0], args[1], 22050.0)
+		_check(is_finite(cc.x) and is_finite(cc.y) and is_finite(cc.z) and is_finite(cc.w) and cc.x > 0.0, "coefficienti finiti per fc=%s q=%s" % [args[0], args[1]])
+	var gains := {}
+	for f: float in [2000.0, 6000.0, 600.0]:
+		var a: Node = A.new()
+		var peak := 0.0
+		for i in range(8000):
+			var y: float = a.call("_svf_step", sin(TAU * f * float(i) / 22050.0), c, 1)
+			if i > 4000:
+				peak = maxf(peak, absf(y))
+		a.free()
+		gains[f] = peak
+	_check(gains[2000.0] > 0.85 and gains[2000.0] < 1.15, "guadagno ~1 sulla frequenza centrale (%.3f)" % gains[2000.0])
+	_check(gains[6000.0] < 0.15 and gains[600.0] < 0.15, "banda stretta: fuori centro < 0.15 (%.3f, %.3f)" % [gains[6000.0], gains[600.0]])
+
+
+## Sibilo del vento sui toni alti, ad alta risonanza.
 func _test_audio_helmet_wind() -> void:
 	var A := ProceduralAudioScript
-	_check(A.WIND_MAX_GAIN == 0.52 and A.WIND_CUTOFF_MIN_HZ == 110.0 and A.WIND_CUTOFF_MAX_HZ == 380.0, "costanti vento da casco")
+	_check(A.WIND_WHISTLE1_MIN_HZ >= 1200.0 and A.WIND_WHISTLE1_Q >= 15.0 and A.WIND_WHISTLE2_Q >= 20.0, "costanti sibilo del vento")
+	_check(A.WIND_WHISTLE2_MIN_HZ > A.WIND_WHISTLE1_MIN_HZ and A.WIND_WHISTLE2_MAX_HZ > A.WIND_WHISTLE1_MAX_HZ, "secondo sibilo piu' acuto del primo")
+	_check(A.WIND_CUTOFF_MIN_HZ == 110.0 and A.WIND_CUTOFF_MAX_HZ == 340.0 and A.WIND_BODY_GAIN <= 0.3, "corpo del vento scuro e basso")
 	var quiet := {"airspeed": 0.0, "wind_speed_ms": 70.0, "turbulence": 0.0, "thrust": 0.0, "density_factor": 1.1, "docked": true, "alarm": false}
 	var windy := {"airspeed": 70.0, "wind_speed_ms": 100.0, "turbulence": 1.5, "thrust": 0.0, "density_factor": 0.5, "docked": false, "alarm": false}
 	var res := {}
@@ -3887,9 +3945,9 @@ func _test_audio_helmet_wind() -> void:
 	var w: Vector2 = res["windy"]
 	var q: Vector2 = res["quiet"]
 	_check(w.x > q.x * 2.0, "vento udibile in volo veloce (%.4f vs %.4f)" % [w.x, q.x])
-	_check(w.x < 0.14, "vento ovattato dal casco (rms %.4f < 0.14)" % w.x)
-	# Passa-basso a 380 Hz: poca energia nelle variazioni rapide tra campioni (suono scuro).
-	_check(w.y < 0.16, "vento senza fruscio acuto (rapporto %.3f)" % w.y)
+	_check(w.x < 0.14, "vento contenuto (rms %.4f < 0.14)" % w.x)
+	# Risonatori acuti: molta energia nelle variazioni rapide (il vecchio passa-basso dava < 0.16).
+	_check(w.y > 0.35, "vento con sibilo risonante nei toni alti (rapporto %.3f)" % w.y)
 
 
 func _test_calm_band_factor() -> void:
