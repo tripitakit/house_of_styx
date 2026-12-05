@@ -26,9 +26,9 @@ const DEFAULT_WIND_SPEED_MS: float = 65.0
 const WIND_GUST_RATIO: float = 0.14           # modulazione +-14% su X -> vx sempre > 0
 const DRIFT_Z_MEANDER: float = 0.20           # meandro laterale su Z (zero collisioni tra quote)
 ## Corridoio del vento: chi esce sottovento rientra dal bordo sopravento.
-const CORRIDOR_X_MIN: float = -650.0
-const CORRIDOR_X_MAX: float = 750.0
-const CORRIDOR_SPAN_M: float = 1400.0
+const CORRIDOR_X_MIN: float = -1700.0
+const CORRIDOR_X_MAX: float = 1700.0
+const CORRIDOR_SPAN_M: float = 3400.0
 const MAX_DRIFT_RADIUS_M: float = 200.0
 const MAX_DRIFT_SPEED_MS: float = 12.0
 ## Fase d'orbita tra gruppi diversi e respiro individuale sfasato tra membri.
@@ -65,6 +65,17 @@ const DEFAULT_ECOSYSTEM: Dictionary = {
 	],
 }
 
+## Strati di vento di riserva (da venus_atmosphere.json) se "layers" manca o e' vuoto.
+const DEFAULT_LAYERS: Array = [
+	{"alt_km": 40.0, "wind_speed_ms": 45.0},
+	{"alt_km": 45.0, "wind_speed_ms": 55.0},
+	{"alt_km": 50.0, "wind_speed_ms": 65.0},
+	{"alt_km": 55.0, "wind_speed_ms": 75.0},
+	{"alt_km": 60.0, "wind_speed_ms": 90.0},
+	{"alt_km": 65.0, "wind_speed_ms": 100.0},
+	{"alt_km": 70.0, "wind_speed_ms": 108.0},
+]
+
 const PROFILE_WILD_FLOATER: Dictionary = {"energy": 0.0, "oxygen": 0.6, "balloon_gas": 0.45, "cooling": 0.5, "acid_repair": 0.0}
 const PROFILE_TRAWLER: Dictionary = {"energy": 0.65, "oxygen": 0.85, "balloon_gas": 0.85, "cooling": 0.8, "acid_repair": 0.6}
 const PROFILE_HABITAT: Dictionary = {"energy": 1.0, "oxygen": 1.0, "balloon_gas": 1.0, "cooling": 1.0, "acid_repair": 1.0}
@@ -86,7 +97,7 @@ func load_from_dict(data: Dictionary) -> void:
 	if not (eco is Dictionary) or not _has_any_organism(eco):
 		eco = DEFAULT_ECOSYSTEM
 	var layers: Variant = data.get("layers", [])
-	_layers = layers if layers is Array else []
+	_layers = layers if (layers is Array and not (layers as Array).is_empty()) else DEFAULT_LAYERS
 	_load(eco)
 	if organisms.is_empty():
 		_load(DEFAULT_ECOSYSTEM)

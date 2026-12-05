@@ -66,6 +66,19 @@ HABITAT_IDS = {
     "causapscal_profondeurs": ("Causapscal-des-Profondeurs", 46.0, "bio_trawler"),
     "poste_saint_laurent": ("Poste Saint-Laurent", 56.0, "colony_relay"),
     "causapscal_vents": ("Causapscal-des-Vents", 61.5, "colony_aerostat"),
+    "tour_daquillon_est": ("Tour D'Aquillon-Est", 58.4, "frontier_aerostat"),
+    "bastion_saint_exupery": ("Bastion Saint-Exupery", 59.4, "colony_aerostat"),
+    "citadelle_boreale": ("Citadelle Boreale", 60.5, "colony_aerostat"),
+    "belvedere_zenith": ("Belvedere Zenith", 62.2, "colony_relay"),
+    "observatoire_montreal": ("Observatoire Montreal", 62.8, "colony_relay"),
+    "plateforme_gaspe": ("Plateforme Gaspe", 54.4, "colony_relay"),
+}
+HABITAT_POS = {
+    "relais_daquillon": [0.0, 0.0], "causapscal_profondeurs": [320.0, -240.0],
+    "poste_saint_laurent": [-360.0, -280.0], "causapscal_vents": [120.0, -620.0],
+    "tour_daquillon_est": [1180.0, 260.0], "bastion_saint_exupery": [-1120.0, 220.0],
+    "citadelle_boreale": [960.0, -980.0], "belvedere_zenith": [-180.0, -1420.0],
+    "observatoire_montreal": [-820.0, -1120.0], "plateforme_gaspe": [760.0, 820.0],
 }
 
 BINARY_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".glb", ".gltf", ".obj", ".fbx",
@@ -583,7 +596,11 @@ def test_json_habitats(data):
         assert h["name"] == name and h["alt_km"] == alt and h["style"] == style
         assert len(h["pos_xz"]) == 2
     assert [h["id"] for h in data["habitats"] if h.get("is_spawn")] == ["relais_daquillon"]
-    assert habitats["relais_daquillon"]["pos_xz"] == [0.0, 0.0]
+    for hid, pos in HABITAT_POS.items():
+        assert habitats[hid]["pos_xz"] == pos, hid
+    assert len(data["habitats"]) == 10
+    high = [h for h in data["habitats"] if h["alt_km"] >= 58.0]
+    assert len(high) >= 6 and max(h["alt_km"] for h in data["habitats"]) == 62.8
 
 
 def test_atmosphere_reference_values(data, atmo_c):
@@ -894,8 +911,10 @@ def test_wind_drift_positive_x(data, atmo_c, phys_c):
 
 @pytest.mark.parametrize("pitch", [10.0, 12.0, 14.0])
 def test_all_habitats_reachable(data, atmo_c, phys_c, pitch):
-    """Con cabrata dolce e motore al massimo il pilota sale da 52 km fino a 61.5 km."""
+    """Con cabrata dolce e motore al massimo il pilota sale da 52 km fino all'habitat piu' alto."""
     a = Atmosphere(data, atmo_c)
+    top = max(h["alt_km"] for h in data["habitats"])
+    assert top == 62.8
     y = a.to_world_y(52.0)
     v = (0.0, 0.0, -30.0)
     dt = 1.0 / 60.0
@@ -905,11 +924,11 @@ def test_all_habitats_reachable(data, atmo_c, phys_c, pitch):
         v = physics_step(phys_c, v, pitch, a.sample(a.to_alt(y)), 1.0, False, dt)["velocity"]
         y += v[1] * dt
         vys.append(v[1])
-        if a.to_alt(y) >= 61.5:
+        if a.to_alt(y) >= top:
             reached = True
             break
     assert reached
-    assert len(vys) * dt < 60.0, "Causapscal-des-Vents entro 60 s"
+    assert len(vys) * dt < 60.0, "habitat piu' alto entro 60 s"
     assert max(vys) < 12.0, "salita da razzo"
     assert vys[-1] < max(vys) - 0.5, "il rateo deve calare salendo verso 61.5 km"
 
@@ -1141,7 +1160,7 @@ def count_strikes(wc, cells, pos, alt, seconds, dt=1.0 / 60.0):
 
 def test_weather_cells_schema(data):
     cells = data["weather_cells"]
-    assert len(cells) >= 5
+    assert len(cells) == 9
     keys = {"id", "kind", "pos_xz", "alt_km", "radius_m", "height_km", "vertical_ms", "swirl_ms", "lightning_rate"}
     for c in cells:
         assert keys <= set(c), "campi mancanti in %s" % c.get("id")
@@ -1155,11 +1174,11 @@ def test_weather_cells_schema(data):
         assert 45.0 <= c["alt_km"] <= 48.5 and c["swirl_ms"] >= 10.0 and c["lightning_rate"] > 0.3
     assert any(c["vertical_ms"] > 0 for c in storms) and any(c["vertical_ms"] < 0 for c in storms)
     for c in ups:
-        assert 48.0 <= c["alt_km"] <= 55.0 and c["vertical_ms"] >= 8.0
+        assert 48.0 <= c["alt_km"] <= 56.0 and c["vertical_ms"] >= 8.0
     for c in downs:
         assert 47.0 <= c["alt_km"] <= 51.0 and c["vertical_ms"] <= -8.0
     # Le sezioni esistenti restano intatte.
-    assert len(data["layers"]) == 7 and len(data["habitats"]) == 4 and "constants" in data
+    assert len(data["layers"]) == 7 and len(data["habitats"]) == 10 and "constants" in data
 
 
 def test_weather_cells_do_not_swallow_habitat_pads(data):
@@ -1811,10 +1830,15 @@ def eco_drift_vx(kind, wind, c):
     return max(wind, 0.0) * c["WIND_DRIFT_SCALE"] * k
 
 
+# Replica di EcosystemModel.DEFAULT_LAYERS (vento per quota se "layers" manca).
+DEFAULT_LAYERS = [{"alt_km": a, "wind_speed_ms": w} for a, w in
+                  ((40.0, 45.0), (45.0, 55.0), (50.0, 65.0), (55.0, 75.0), (60.0, 90.0), (65.0, 100.0), (70.0, 108.0))]
+
+
 def eco_organisms(data, c):
     """Replica di EcosystemModel._load: lista piatta di organismi normalizzati."""
     eco = data["ecosystem"]
-    layers = data.get("layers", [])
+    layers = data.get("layers") or DEFAULT_LAYERS
     out = []
     gi = 0
 
@@ -1897,7 +1921,7 @@ def test_ecosystem_json_schema(data):
     ids = set()
     for s in eco["solo_floaters"]:
         assert set(s) >= {"id", "name", "alt_km", "pos_xz", "radius_m", "drift_radius_m", "drift_speed_ms"}
-        assert 48.0 <= s["alt_km"] <= 59.0 and len(s["pos_xz"]) == 2
+        assert 48.0 <= s["alt_km"] <= 61.0 and len(s["pos_xz"]) == 2
         ids.add(s["id"])
     for g in eco["floater_flocks"]:
         assert 48.0 <= g["alt_km"] <= 59.0
@@ -1933,14 +1957,14 @@ def test_ecosystem_clear_of_habitat_pads(data, atmo_c, eco_c):
         center = vadd(o["base_center"], o["member_offset"])
         for pad in pads:
             assert math.dist(center, pad) >= 35.0, o["id"]
-            # Piu' giri del corridoio del vento (0..600 s).
-            worst = min(math.dist(eco_wrapped(eco_c, o, i * 1.0), pad) for i in range(601)) - o["radius_m"]
+            # Piu' giri del corridoio del vento (0..1200 s).
+            worst = min(math.dist(eco_wrapped(eco_c, o, i * 1.0), pad) for i in range(1201)) - o["radius_m"]
             assert worst >= 35.0, (o["id"], worst)
 
 
 def test_ecosystem_organisms_do_not_collide(data, eco_c):
     orgs = eco_organisms(data, eco_c)
-    for i in range(0, 1201):
+    for i in range(0, 2401):  # 0..1200 s
         t = i * 0.5
         pos = [eco_wrapped(eco_c, o, t) for o in orgs]
         for a in range(len(orgs)):
@@ -1959,7 +1983,7 @@ def test_ecosystem_model_constants(eco_c):
     assert c["WIND_DRIFT_SCALE"] == gd_constants("src/flight_physics.gd")["WIND_DRIFT_SCALE"] == 0.12
     assert (c["WIND_COUPLING_FLOATER"], c["WIND_COUPLING_TRAWLER"]) == (0.90, 0.65)
     assert (c["DEFAULT_WIND_SPEED_MS"], c["WIND_GUST_RATIO"], c["DRIFT_Z_MEANDER"]) == (65.0, 0.14, 0.20)
-    assert (c["CORRIDOR_X_MIN"], c["CORRIDOR_X_MAX"], c["CORRIDOR_SPAN_M"]) == (-650.0, 750.0, 1400.0)
+    assert (c["CORRIDOR_X_MIN"], c["CORRIDOR_X_MAX"], c["CORRIDOR_SPAN_M"]) == (-1700.0, 1700.0, 3400.0)
     assert c["CORRIDOR_X_MAX"] - c["CORRIDOR_X_MIN"] == c["CORRIDOR_SPAN_M"]
 
 
@@ -2031,7 +2055,8 @@ def test_crown_geometry(data, eco_c):
     assert "dock_area.monitoring = true" in crown and "dock_area.monitorable = false" in crown
     c = gd_constants("src/floating_organism.gd")
     assert (c["DOCK_ZONE_BELOW"], c["DOCK_ZONE_ABOVE"], c["DOCK_ZONE_MIN_RADIUS"]) == (1.0, 9.0, 6.5)
-    assert "dome.height = crown_top_y * 2.0" in text, "sommita' della cupola a crown_top_y"
+    dome = func_body(text, "_add_dome")
+    assert "dome.height = crown_top_y" in dome and "dome.is_hemisphere = true" in dome, "calotta con sommita' a crown_top_y"
     assert '"CrownRing"' in text and "_build_trawler" in text and "_build_wild_floater" in text
     for sig in ("signal pilot_entered_pad(station: Node3D, body: Node3D)",
                 "signal pilot_exited_pad(station: Node3D, body: Node3D)",
@@ -2130,9 +2155,9 @@ def test_ecosystem_wind_drift_replica(data, eco_c):
         vxs = [eco_velocity(eco_c, o, i * 0.5)[0] for i in range(1200)]
         assert min(vxs) > 0.0, o["id"]
         if o["kind"] == "trawler":
-            assert 4.5 <= o["wind_vx"] <= 5.4, (o["id"], o["wind_vx"])
+            assert 4.5 <= o["wind_vx"] <= 5.6, (o["id"], o["wind_vx"])
         else:
-            assert 6.7 <= o["wind_vx"] <= 9.0, (o["id"], o["wind_vx"])
+            assert 6.7 <= o["wind_vx"] <= 10.0, (o["id"], o["wind_vx"])
     assert orgs["floater_solitaire_haut"]["wind_vx"] > orgs["flock_soufre_profond_0"]["wind_vx"] + 1.0
     assert orgs["floater_jeune_errant"]["wind_vx"] > orgs["herd_st_laurent_temperate_0"]["wind_vx"] + 1.5
     for t in (3.0, 47.0, 311.0):
@@ -2147,7 +2172,7 @@ def test_ecosystem_wind_sampling_replica(data, eco_c, alt, expected):
     assert eco_wind([], 52.0, eco_c) == 65.0
 
 
-@pytest.mark.parametrize("x,shift", [(0.0, 0.0), (749.0, 0.0), (751.0, 1400.0), (-650.0, 0.0), (-651.0, -1400.0), (2200.0, 2800.0)])
+@pytest.mark.parametrize("x,shift", [(0.0, 0.0), (1699.0, 0.0), (1701.0, 3400.0), (-1700.0, 0.0), (-1701.0, -3400.0), (5200.0, 6800.0)])
 def test_corridor_wrap_replica(eco_c, x, shift):
     assert eco_wrap_shift(eco_c, x) == shift
     assert eco_c["CORRIDOR_X_MIN"] <= x - shift < eco_c["CORRIDOR_X_MAX"]
@@ -2380,7 +2405,9 @@ def test_player_collision_flow_source():
     assert "return" in fly[i_dock:i_col]
     res = func_body(text, "_resolve_collisions")
     for k in ("get_slide_collision_count()", "compute_collision_rebound(pre_slide_vel, obstacle_vel, col.get_normal(), bio)",
-              "_impact_cooldown > 0.0 or eff < SuitSystemsScript.IMPACT_SAFE_SPEED_MS", "suit.apply_impact(eff)",
+              "_impact_cooldown > 0.0 or eff < CONTACT_FEEDBACK_SPEED_MS", "eff < SuitSystemsScript.IMPACT_SAFE_SPEED_MS",
+              "_impact_cooldown = IMPACT_COOLDOWN_S * CONTACT_COOLDOWN_RATIO",
+              "collided.emit(eff, CONTACT_FEEDBACK_SEVERITY, obstacle)", "suit.apply_impact(eff)",
               "_impact_cooldown = IMPACT_COOLDOWN_S", "collided.emit(", "hud_message.emit("):
         assert k in res, k
     assert "_impact_cooldown = LAUNCH_IMPACT_COOLDOWN_S" in func_body(text, "launch")
@@ -2390,13 +2417,15 @@ def test_player_collision_flow_source():
 # Forme di HullBody degli habitat (replica della SPEC): (tipo, dimensioni, posizione, ruotata su Z).
 HULL_SHAPES = {
     "frontier_aerostat": [("capsule", (13.0, 52.0), (-24.0, 26.0, 0.0), True), ("box", (18.0, 5.0, 8.0), (-22.0, 2.0, 0.0), False),
-                          ("cylinder", (1.6, 4.5), (-18.0, 16.0, -17.5), True), ("cylinder", (1.6, 4.5), (-18.0, 16.0, 17.5), True)],
+                          ("cylinder", (1.6, 4.5), (-18.0, 16.0, -17.5), True), ("cylinder", (1.6, 4.5), (-18.0, 16.0, 17.5), True),
+                          ("box", (6.5, 8.5, 4.0), (5.0, 28.0, 0.0), False)],
     "bio_trawler": [("sphere", (15.0,), (-22.0, 22.0, 0.0), False), ("sphere", (10.5,), (-36.0, 18.0, 14.0), False),
                     ("sphere", (11.5,), (-34.0, 20.0, -15.0), False), ("sphere", (8.0,), (-8.0, 24.0, -10.0), False),
                     ("capsule", (5.8, 20.0), (-22.0, 4.0, 0.0), True)],
     "colony_relay": [("cylinder", (7.5, 11.0), (-26.0, 10.5, 0.0), False), ("sphere", (9.5,), (-26.0, 20.5, 0.0), False)],
     "colony_aerostat": [("capsule", (18.0, 74.0), (-34.0, 30.0, 0.0), True), ("cylinder", (14.5, 10.5), (-34.0, 4.5, 0.0), False),
-                        ("cylinder", (2.0, 6.5), (2.0, 24.0, -10.0), True), ("cylinder", (2.0, 6.5), (2.0, 24.0, 10.0), True)],
+                        ("cylinder", (2.0, 6.5), (2.0, 24.0, -10.0), True), ("cylinder", (2.0, 6.5), (2.0, 24.0, 10.0), True),
+                        ("cylinder", (1.8, 12.0), (-34.0, 52.0, 0.0), False)],
 }
 
 
@@ -2439,9 +2468,357 @@ def test_hull_source_unscaled():
     org = read("src/floating_organism.gd")
     ohull = func_body(org, "_build_hull")
     assert 'hull.name = "HullBody"' in ohull and "crown_top_y - CROWN_BODY_THICKNESS - 0.05" in ohull
-    assert "radius_m * 0.90" in ohull and "radius_m * 0.62" in ohull and "radius_m * 0.36" in ohull
+    for k in ("_cyl_shape(r * 0.92, band_h)", "_cyl_shape(r * 0.65, maxf(h * 0.85, 0.8))", "Vector3(0.0, -h * 0.60, 0.0)",
+              "sp.radius = r * 0.36", "trawler_gondola_size(r)", "Vector3(0.0, -h * 1.15, 0.0)",
+              "minf(r * 0.48, top_limit + h * 0.15 - 0.01)", "cap.height = r * 2.1", "Vector3(0.0, -h * 0.15, 0.0), Vector3(0.0, 0.0, PI * 0.5)"):
+        assert k in ohull, k
+    for k in ("_box_shape(Vector3(6.5, 8.5, 4.0)), Vector3(5.0, 28.0, 0.0)", "_cylinder_shape(1.8, 12.0), Vector3(-34.0, 52.0, 0.0)"):
+        assert k in hull, k
     for body in (hull, func_body(hab, "_add_hull_shape"), ohull, func_body(org, "_add_hull_shape")):
         assert ".scale" not in body, "forme fisiche mai scalate"
+
+
+# --- Ali da uccello: chiusura col beccheggio, pallone, catena 3D sulle giunzioni ------------
+
+def wing_consts():
+    text = read("src/player_controller.gd")
+    def arr(name):
+        m = re.search(r"const %s: Array = \[([^\]]*)\]" % name, text)
+        return [float(x) for x in m.group(1).split(",")]
+    return {k: arr(k) for k in ("WING_OPEN_SWEEPS", "WING_OPEN_ARCH", "WING_OPEN_TWIST", "WING_DIVE_SWEEPS",
+                                 "WING_DIVE_ARCH", "WING_DIVE_TWIST", "WING_FOLD_SWEEPS", "WING_FOLD_ARCH", "WING_FOLD_TWIST")}
+
+
+def smooth_mix(t, w):
+    return t + (t * t * (3.0 - 2.0 * t) - t) * w
+
+
+def pitch_closure(c, p):
+    if not math.isfinite(p):
+        return 0.0
+    if p < 0.0:
+        return smooth_mix(clamp(-p / abs(c["WING_PITCH_DIVE_FULL_DEG"]), 0.0, 1.0), 0.45)
+    if p > c["WING_PITCH_OPEN_HIGH_DEG"]:
+        span = max(c["WING_PITCH_CLIMB_FULL_DEG"] - c["WING_PITCH_OPEN_HIGH_DEG"], 1.0)
+        return smooth_mix(clamp((p - c["WING_PITCH_OPEN_HIGH_DEG"]) / span, 0.0, 1.0), 0.5)
+    return 0.0
+
+
+def seg_rotations(w, side, fold, c, speed_k=0.0, wave=0.0):
+    lerp = lambda a, b, t: a + (b - a) * t
+    c, f, sk = clamp(c, 0.0, 1.0), clamp(fold, 0.0, 1.0), clamp(speed_k, 0.0, 1.0)
+    out = []
+    for i in range(3):
+        sy_f = lerp(w["WING_OPEN_SWEEPS"][i], w["WING_DIVE_SWEEPS"][i], c) + 0.08 * sk * (1.0 - c) * (0.4 + 0.3 * i)
+        jw = math.sin(wave - i * 0.45) * 0.05 * (0.5 + 0.5 * i) * (1.0 - max(c, f))
+        sz_f = lerp(w["WING_OPEN_ARCH"][i], w["WING_DIVE_ARCH"][i], c) + jw
+        sx_f = lerp(w["WING_OPEN_TWIST"][i], w["WING_DIVE_TWIST"][i], c)
+        sy, sz, sx = lerp(sy_f, w["WING_FOLD_SWEEPS"][i], f), lerp(sz_f, w["WING_FOLD_ARCH"][i], f), lerp(sx_f, w["WING_FOLD_TWIST"][i], f)
+        out.append((sx, -side * sy, side * sz))
+    return out
+
+
+def euler_yxz(r):
+    """Basis Godot da Euler YXZ: R = Ry * Rx * Rz."""
+    x, y, z = r
+    cx, sx, cy, sy, cz, sz = math.cos(x), math.sin(x), math.cos(y), math.sin(y), math.cos(z), math.sin(z)
+    ry = [[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]]
+    rx = [[1, 0, 0], [0, cx, -sx], [0, sx, cx]]
+    rz = [[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]]
+    mul = lambda a, b: [[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+    return mul(mul(ry, rx), rz)
+
+
+def wing_chain(w, side, fold, c, spans=(1.35, 1.45, 1.25), wave=0.0):
+    pos, pts = (0.0, 0.0, 0.0), []
+    for i, rot in enumerate(seg_rotations(w, side, fold, c, 0.0, wave)):
+        m = euler_yxz(rot)
+        d = (side * spans[i] * 0.95, 0.0, 0.0)
+        pos = vadd(pos, tuple(sum(m[r][k] * d[k] for k in range(3)) for r in range(3)))
+        pts.append(pos)
+    return pts
+
+
+def test_wing_pose_constants():
+    w = wing_consts()
+    assert w["WING_OPEN_SWEEPS"] == [0.12, 0.26, 0.42] and w["WING_OPEN_ARCH"] == [0.14, 0.02, -0.07]
+    assert w["WING_OPEN_TWIST"] == [0.04, 0.0, -0.04]
+    assert w["WING_DIVE_SWEEPS"] == [1.10, 1.32, 1.48] and w["WING_DIVE_ARCH"] == [0.24, -0.08, -0.22]
+    assert w["WING_DIVE_TWIST"] == [0.12, -0.06, -0.14]
+    assert w["WING_FOLD_SWEEPS"] == [1.45, -1.32, 1.38] and w["WING_FOLD_ARCH"] == [0.20, 0.44, -0.32]
+    assert w["WING_FOLD_TWIST"] == [0.35, 0.55, -0.20]
+    c = gd_constants("src/player_controller.gd")
+    assert (c["WING_PITCH_DIVE_FULL_DEG"], c["WING_PITCH_OPEN_HIGH_DEG"], c["WING_PITCH_CLIMB_FULL_DEG"]) == (-75.0, 45.0, 85.0)
+    assert (c["BALLOON_WING_RETRACT_RATE"], c["PITCH_WING_CLOSURE_RATE"]) == (2.2, 5.0)
+
+
+def test_pitch_wing_closure_replica():
+    c = gd_constants("src/player_controller.gd")
+    for p in (0.0, 20.0, 45.0):
+        assert pitch_closure(c, p) == 0.0
+    assert pitch_closure(c, -30.0) > 0.25 and pitch_closure(c, -60.0) > 0.75
+    for p in (-75.0, -90.0, 85.0, 90.0):
+        assert pitch_closure(c, p) == pytest.approx(1.0)
+    assert pitch_closure(c, 65.0) == pytest.approx(0.5)
+    for p in (float("nan"), float("inf"), float("-inf")):
+        assert pitch_closure(c, p) == 0.0
+    dive = [pitch_closure(c, -i * 0.5) for i in range(181)]
+    climb = [pitch_closure(c, 45.0 + i * 0.25) for i in range(181)]
+    for seq in (dive, climb):
+        assert all(b >= a - 1e-12 for a, b in zip(seq, seq[1:])), "monotona"
+        assert max(b - a for a, b in zip(seq, seq[1:])) < 0.02, "continua"
+    body = func_body(read("src/player_controller.gd"), "pitch_wing_closure")
+    assert "lerpf(t, t * t * (3.0 - 2.0 * t), 0.45)" in body and "lerpf(t, t * t * (3.0 - 2.0 * t), 0.5)" in body
+
+
+def test_wing_segment_rotations_replica():
+    w = wing_consts()
+    r = seg_rotations(w, 1.0, 0.0, 0.0)
+    l = seg_rotations(w, -1.0, 0.0, 0.0)
+    assert l[0][1] == pytest.approx(0.12) and r[0][1] == pytest.approx(-0.12)
+    for k in range(11):
+        cc = k / 10.0
+        for wave in (0.0, 1.7):
+            rr, ll = seg_rotations(w, 1.0, 0.0, cc, 0.4, wave), seg_rotations(w, -1.0, 0.0, cc, 0.4, wave)
+            for i in range(3):
+                assert ll[i] == pytest.approx((rr[i][0], -rr[i][1], -rr[i][2]))
+                assert -rr[i][1] > 0.0, "mai in avanti"
+    folded = seg_rotations(w, 1.0, 1.0, 0.6, 1.0, 2.0)
+    for i in range(3):
+        assert folded[i] == pytest.approx((w["WING_FOLD_TWIST"][i], -w["WING_FOLD_SWEEPS"][i], w["WING_FOLD_ARCH"][i]))
+
+
+@pytest.mark.parametrize("fold,closure", [(0.0, 0.0), (0.0, 0.85), (0.0, 1.0), (1.0, 0.0), (0.5, 0.5)])
+def test_wing_chain_symmetric_and_backward(fold, closure):
+    """Catena 3D: ala sinistra = specchio della destra; con la chiusura la punta va indietro."""
+    w = wing_consts()
+    right = wing_chain(w, 1.0, fold, closure, wave=0.8)
+    left = wing_chain(w, -1.0, fold, closure, wave=0.8)
+    for a, b in zip(left, right):
+        assert a == pytest.approx((-b[0], b[1], b[2]), abs=1e-9)
+    open_tip = wing_chain(w, 1.0, 0.0, 0.0)[-1]
+    if closure > 0.5 and fold == 0.0:
+        assert right[-1][2] > open_tip[2] + 1.0, "punta raccolta indietro"
+    assert right[0][0] > 0.0, "la spalla resta verso l'esterno"
+
+
+def test_wing_articulation_source():
+    text = read("src/player_controller.gd")
+    wing = func_body(text, "_build_wing")
+    assert "_box(Vector3(0.04, 0.42, 0.34))" not in text and "winglet" not in wing, "spoiler verticali rimossi"
+    tip_part = wing[wing.index('tip.name = "Primaries"'):]
+    assert "_box(" not in tip_part and "_copper_mat()" not in tip_part
+    for sig in ("static func pitch_wing_closure(pitch_deg: float) -> float",
+                "static func compute_wing_segment_rotations(side: float, fold: float, pitch_closure: float,"):
+        assert sig in text, sig
+    assert "_wing_collider.disabled = (state != FlightState.FLYING) or balloon_active" in func_body(text, "_sync_wing_collider")
+    assert func_body(text, "_toggle_balloon").count("_sync_wing_collider()") == 2
+    vis = func_body(text, "_update_visuals")
+    for k in ("move_toward(_balloon_retract, 1.0 if balloon_active else 0.0, delta * BALLOON_WING_RETRACT_RATE)",
+              "pitch_wing_closure(get_attitude_deg().x) if not balloon_active else 0.0",
+              "move_toward(_pitch_wing_closure, target_c, delta * PITCH_WING_CLOSURE_RATE)",
+              "Vector3(-_roll_input * 0.14, 0.0, -(dihedral + flap))", "Vector3(_roll_input * 0.14, 0.0, dihedral + flap)"):
+        assert k in vis, k
+    assert "maxf(anim_fold, clampf(_balloon_retract, 0.0, 1.0))" in func_body(text, "_apply_pose")
+    pose = func_body(text, "_apply_wing_pose")
+    for k in ("pos += seg.basis * Vector3(side * float(spans[i]) * 0.95, 0.0, 0.0)", "tip.position = pos",
+              "1.0 - maxf(fold, _pitch_wing_closure * 0.7)", "tip.rotation = Vector3(last_rot.x * 0.7, -side * tip_sy_delta, last_rot.z * 0.7)"):
+        assert k in pose, k
+    assert "Vector2(cos(angle), sin(angle))" not in pose, "vecchia piega piatta rimossa"
+    for fn in ("respawn", "_die"):
+        assert "_balloon_retract = 0.0" in func_body(text, fn) and "_pitch_wing_closure = 0.0" in func_body(text, fn), fn
+
+
+# --- Arcipelago espanso, organismi opachi Styx, collisioni complete ------------------------
+
+NEW_CELLS = {
+    "colonne_thermique_est": ("updraft", [780.0, -360.0], 54.5, 110.0, 8.0, 11.0),
+    "colonne_thermique_nord_ouest": ("updraft", [-680.0, -760.0], 55.5, 110.0, 8.0, 11.0),
+    "vortex_meridional": ("storm_vortex", [-540.0, 680.0], 46.8, 160.0, 6.0, 7.0),
+    "abime_oriental": ("downdraft", [1080.0, 640.0], 49.0, 110.0, 5.0, -10.0),
+}
+NEW_SOLOS = {"floater_titane_nord": (59.0, [420.0, -1080.0], 26.5), "floater_ombre_ouest": (55.4, [-980.0, -480.0], 21.0),
+             "floater_derive_sud": (52.6, [-320.0, 560.0], 17.5), "floater_zephir_haut": (60.2, [-620.0, -1380.0], 14.0)}
+NEW_GROUPS = {
+    "flock_couronne_haute": (58.2, [640.0, -760.0], [18.0, 10.5, 5.5, 8.0]),
+    "flock_ouest_vent": (53.6, [-1150.0, -140.0], [16.0, 9.0, 5.0, 11.5]),
+    "flock_crepuscule_sud": (50.4, [220.0, 740.0], [20.0, 9.5, 5.8, 12.0]),
+    "herd_colonie_nord": (52.2, [-720.0, -860.0], [16.0, 13.0, 12.0]),
+    "herd_vents_est": (48.2, [1040.0, -480.0], [15.5, 12.5, 11.5]),
+    "herd_australe": (51.6, [-960.0, 540.0], [15.0, 12.0, 11.5]),
+}
+
+
+def test_expanded_world_counts(data, eco_c):
+    eco = data["ecosystem"]
+    assert len(data["habitats"]) == 10 and len(data["weather_cells"]) == 9
+    assert len(eco["solo_floaters"]) >= 7 and len(eco["floater_flocks"]) >= 5 and len(eco["trawler_groups"]) >= 5
+    assert sum(len(g["members"]) for g in eco["floater_flocks"]) == 21
+    assert sum(len(g["members"]) for g in eco["trawler_groups"]) == 16
+    orgs = eco_organisms(data, eco_c)
+    assert len(orgs) == 44
+    for o in orgs:
+        x = o["base_center"][0] + o["member_offset"][0]
+        assert eco_c["CORRIDOR_X_MIN"] <= x < eco_c["CORRIDOR_X_MAX"], o["id"]
+
+
+def test_expanded_world_spec_values(data):
+    cells = {c["id"]: c for c in data["weather_cells"]}
+    for cid, (kind, pos, alt, r, h, v) in NEW_CELLS.items():
+        c = cells[cid]
+        assert (c["kind"], c["pos_xz"], c["alt_km"], c["radius_m"], c["height_km"], c["vertical_ms"]) == (kind, pos, alt, r, h, v), cid
+    assert cells["vortex_meridional"]["swirl_ms"] == 14.5 and cells["vortex_meridional"]["lightning_rate"] == 0.42
+    assert cells["abime_oriental"]["lightning_rate"] == 0.12
+    solos = {s["id"]: s for s in data["ecosystem"]["solo_floaters"]}
+    for sid, (alt, pos, r) in NEW_SOLOS.items():
+        assert (solos[sid]["alt_km"], solos[sid]["pos_xz"], solos[sid]["radius_m"]) == (alt, pos, r), sid
+    groups = {g["id"]: g for g in data["ecosystem"]["floater_flocks"] + data["ecosystem"]["trawler_groups"]}
+    for gid, (alt, center, radii) in NEW_GROUPS.items():
+        g = groups[gid]
+        assert (g["alt_km"], g["center_xz"], [m["radius_m"] for m in g["members"]]) == (alt, center, radii), gid
+
+
+def test_default_cells_and_layers_match_json(data):
+    text = read("src/weather_system.gd")
+    for c in data["weather_cells"]:
+        frag = '"id": "%s", "kind": "%s", "pos_xz": [%.1f, %.1f], "alt_km": %.1f, "radius_m": %.1f, "height_km": %.1f, "vertical_ms": %.1f' % (
+            c["id"], c["kind"], c["pos_xz"][0], c["pos_xz"][1], c["alt_km"], c["radius_m"], c["height_km"], c["vertical_ms"])
+        assert frag in text, c["id"]
+    eco = read("src/ecosystem_model.gd")
+    for layer in data["layers"]:
+        assert '{"alt_km": %.1f, "wind_speed_ms": %.1f}' % (layer["alt_km"], layer["wind_speed_ms"]) in eco
+    assert [(l["alt_km"], l["wind_speed_ms"]) for l in DEFAULT_LAYERS] == [(l["alt_km"], l["wind_speed_ms"]) for l in data["layers"]]
+    load = func_body(eco, "load_from_dict")
+    assert "else DEFAULT_LAYERS" in load
+
+
+def test_opaque_styx_organism_source():
+    c = gd_constants("src/floating_organism.gd")
+    text = read("src/floating_organism.gd")
+    for name, rgb in (("FLOATER_SKIN", "0.72, 0.76, 0.30"), ("FLOATER_CORE", "0.38, 0.42, 0.20"), ("FLOATER_SAC", "0.86, 0.64, 0.24"),
+                      ("FLOATER_VEIN", "0.55, 1.0, 0.45"), ("TRAWLER_SKIN", "0.24, 0.34, 0.27"), ("TRAWLER_LOBE", "0.32, 0.44, 0.33")):
+        assert "const %s: Color = Color(%s)" % (name, rgb) in text, name
+    assert "TRANSPARENCY_ALPHA" not in text and "_translucent" not in text, "nessun corpo trasparente"
+    mat = func_body(text, "_opaque_organic")
+    assert "func _opaque_organic(color: Color, roughness: float = 0.78, rim_strength: float = 0.35) -> StandardMaterial3D" in text
+    for k in ("BaseMaterial3D.TRANSPARENCY_DISABLED", "BaseMaterial3D.CULL_DISABLED", "m.rim_enabled = true", "m.rim = rim_strength"):
+        assert k in mat, k
+    assert "_opaque_organic(color)" in func_body(text, "_add_dome")
+    wild = func_body(text, "_build_wild_floater")
+    for k in ("_add_bell(FLOATER_SKIN)", "clampi(6 + int(r / 10.0), 6, 8)", "cos(a) * r * 0.78, h * 0.05, sin(a) * r * 0.78",
+              '"CoreSac"', "Vector3(0.0, -h * 0.625, 0.0)", "core.height = h * 0.95", '"Knee"', "_tentacle_knees.append(knee)"):
+        assert k in wild, k
+    trawl = func_body(text, "_build_trawler")
+    for k in ('_add_dome(TRAWLER_SKIN, "Dome")', "bulge.radius = r * 0.62", "bulge.height = r * 1.1", "(float(i) - 1.0) * r * 0.55",
+              "trawler_lobe_positions(r, h)", '"Gondola"', "_emissive(PORTHOLE_COLOR, PORTHOLE_ENERGY)", '"TailFin"',
+              '"CopperTank_%d"', "for i in range(6):", '"Cage"', '"CrownRing"'):
+        assert k in trawl + text, k
+    assert c["PORTHOLE_ENERGY"] == 2.2 and "const PORTHOLE_COLOR: Color = Color(1.0, 0.78, 0.36)" in text
+    assert c["TRAWLER_LOBE_COUNT"] == 4
+    motion = func_body(text, "_update_motion")
+    assert "_sync_physics_bodies()" in motion
+    sync = func_body(text, "_sync_physics_bodies")
+    assert "force_update_transform()" in sync and "_crown_body" in sync and "_hull_body" in sync
+
+
+@pytest.mark.parametrize("kind", ["wild_floater", "trawler"])
+def test_organism_hull_below_crown_replica(eco_c, kind):
+    """Ogni forma di HullBody resta sotto top_limit (corona libera) per r in [4, 30]."""
+    crown_thick = gd_constants("src/floating_organism.gd")["CROWN_BODY_THICKNESS"]
+    for r10 in range(40, 301, 5):
+        r = r10 / 10.0
+        h = r * (eco_c["TRAWLER_DOME_RATIO"] if kind == "trawler" else eco_c["DOME_HEIGHT_RATIO"])
+        top_limit = h - crown_thick - 0.05
+        tops = [top_limit, -h * 0.60 + max(h * 0.85, 0.8) / 2]
+        if kind == "trawler":
+            tops.append(-h * 0.25 + r * 0.36)
+            tops.append(-h * 1.15 + max(r * 0.24, 1.8) / 2)
+            tops.append(-h * 0.15 + min(r * 0.48, top_limit + h * 0.15 - 0.01))
+        assert max(tops) <= top_limit + 1e-9, (kind, r, tops, top_limit)
+
+
+def test_habitat_prepass_and_sync_source():
+    text = read("src/habitat_station.gd")
+    assert "BaseMaterial3D.TRANSPARENCY_ALPHA_DEPTH_PRE_PASS" in func_body(text, "_translucent")
+    assert "_sync_physics_bodies()" in func_body(text, "_process")
+    sync = func_body(text, "_sync_physics_bodies")
+    assert "force_update_transform()" in sync and "_pad_body" in sync and "_hull_body" in sync
+    assert "_pad_body = body" in func_body(text, "_build_pad")
+
+
+def test_player_wing_collider_source():
+    c = gd_constants("src/player_controller.gd")
+    assert (c["CONTACT_FEEDBACK_SPEED_MS"], c["CONTACT_FEEDBACK_SEVERITY"], c["CONTACT_COOLDOWN_RATIO"]) == (2.5, 0.18, 0.75)
+    assert (c["WING_COLLIDER_RADIUS"], c["WING_COLLIDER_HEIGHT"]) == (0.42, 5.4)
+    assert gd_constants("src/suit_systems.gd")["IMPACT_SAFE_SPEED_MS"] == 6.0
+    text = read("src/player_controller.gd")
+    assert "const WING_COLLIDER_POS: Vector3 = Vector3(0.0, 0.25, 0.15)" in text
+    col = func_body(text, "_build_collision")
+    for k in ('_wing_collider.name = "WingCollider"', "CapsuleShape3D.new()", "_wing_collider.rotation = Vector3(0.0, 0.0, PI * 0.5)"):
+        assert k in col, k
+    assert ".scale" not in col
+    assert "_wing_collider.disabled = (state != FlightState.FLYING) or balloon_active" in func_body(text, "_sync_wing_collider")
+    for fn in ("dock_at", "launch", "_die", "respawn"):
+        assert "_sync_wing_collider()" in func_body(text, fn), fn
+
+
+def test_impact_shake_flash_wiring_source():
+    cam = gd_constants("src/chase_camera.gd")
+    assert (cam["IMPACT_SHAKE_MAX"], cam["IMPACT_SHAKE_DECAY"]) == (0.65, 6.5)
+    text = read("src/chase_camera.gd")
+    assert "func add_impact_shake(severity: float) -> void" in text
+    assert "IMPACT_SHAKE_MAX * clampf(severity, 0.0, 1.0)" in func_body(text, "add_impact_shake")
+    proc = func_body(text, "_process")
+    assert "_impact_shake *= exp(-IMPACT_SHAKE_DECAY * delta)" in proc and "(_shake_strength + _impact_shake)" in proc
+    visor = read("src/visor_overlay.gd")
+    assert "func trigger_impact_flash(severity: float) -> void" in visor and "var _impact_flash: float = 0.0" in visor
+    assert "_impact_flash" not in func_body(visor, "compute_visor_state"), "compute_visor_state invariato"
+    main = func_body(read("src/main.gd"), "_on_player_collided")
+    for k in ('audio.call("trigger_impact", severity)', 'chase_camera.call("add_impact_shake", severity)', 'call("trigger_impact_flash", severity)'):
+        assert k in main, k
+
+
+def test_impact_shake_decay_replica():
+    cam = gd_constants("src/chase_camera.gd")
+    shake = cam["IMPACT_SHAKE_MAX"] * min(max(1.0, 0.0), 1.0)
+    for _ in range(60):
+        shake *= math.exp(-cam["IMPACT_SHAKE_DECAY"] * (1.0 / 60.0))
+    assert shake == pytest.approx(0.65 * math.exp(-6.5), rel=1e-9) and shake < 0.001
+
+
+# --- Penne remiganti orientate verso il bordo d'uscita ---------------------------------
+
+def primary_dir(c, side, f):
+    """Apice (+Y locale) del PrismMesh con Euler YXZ (PI/2, 0, fa - side*PI/2)."""
+    fa = side * (c["PRIMARY_FAN_BASE"] + f * c["PRIMARY_FAN_STEP"])
+    rz = fa - side * math.pi / 2
+    x, y = -math.sin(rz), math.cos(rz)  # Rz * UP
+    return (x, 0.0, y)  # Rx(PI/2) porta la Y locale su +Z
+
+
+def test_primary_feathers_orientation():
+    c = gd_constants("src/player_controller.gd")
+    assert (c["PRIMARY_FAN_BASE"], c["PRIMARY_FAN_STEP"], c["PRIMARY_COUNT"]) == (0.35, 0.16, 5)
+    last = (math.cos(0.42), 0.0, math.sin(0.42))
+    for side in (-1.0, 1.0):
+        zs = []
+        for f in range(5):
+            d = primary_dir(c, side, f)
+            assert math.copysign(1.0, d[0]) == side and abs(d[0]) > 0.5, (side, f, d)
+            assert d[2] > 0.3 and abs(d[1]) < 0.01, (side, f, d)
+            assert d[0] * side * last[0] + d[2] * last[2] > 0.6, (side, f, d)
+            zs.append(d[2])
+        assert zs == sorted(zs) and len(set(zs)) == 5
+    for f in range(5):
+        r, l = primary_dir(c, 1.0, f), primary_dir(c, -1.0, f)
+        assert l == pytest.approx((-r[0], r[1], r[2]), abs=1e-4)
+    text = read("src/player_controller.gd")
+    assert "static func primary_feather_rotation(side: float, f: int) -> Vector3" in text
+    assert "-fa - side * PI * 0.5" not in text
+    assert "return Vector3(PI * 0.5, 0.0, fa - side * PI * 0.5)" in func_body(text, "primary_feather_rotation")
+    wing = func_body(text, "_build_wing")
+    assert "for f in range(PRIMARY_COUNT)" in wing and "primary_feather_rotation(side, f)" in wing
+    assert '"Feather_%d" % f' in wing and "Vector3(0.14, 0.75 - f * 0.08, 0.025)" in wing
 
 
 # --------------------------------------------------------------------------------

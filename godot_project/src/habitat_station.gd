@@ -36,6 +36,7 @@ var _bob_phase: float = 0.0
 var _beacon_light: OmniLight3D
 var _beacon_material: StandardMaterial3D
 var _hull_body: StaticBody3D
+var _pad_body: StaticBody3D
 ## Rotori, eliche e ingranaggi animati (ruotano attorno al proprio asse locale Z).
 var _spinners: Array[Node3D] = []
 var _spinner_speeds: Array[float] = []
@@ -67,12 +68,23 @@ func _process(delta: float) -> void:
 	_bob_time += delta
 	position = _base_position + Vector3(0.0, sin(_bob_time * BOB_SPEED + _bob_phase) * BOB_AMPLITUDE, 0.0)
 	rotation.z = sin(_bob_time * BOB_SPEED * 0.7 + _bob_phase) * 0.012
+	_sync_physics_bodies()
 	for i in range(_spinners.size()):
 		_spinners[i].rotate_object_local(Vector3.FORWARD, delta * _spinner_speeds[i])
 	if _beacon_light:
 		var pulse := 0.5 + 0.5 * sin(_bob_time * 3.2)
 		_beacon_light.light_energy = 1.2 + 2.4 * pulse
 		_beacon_material.emission_energy_multiplier = 1.0 + 3.0 * pulse
+
+
+## Il physics server riceve subito la nuova posa (niente scafo "in ritardo" di un frame).
+func _sync_physics_bodies() -> void:
+	if not is_inside_tree():
+		return
+	force_update_transform()
+	for body in [_pad_body, _hull_body]:
+		if body != null and is_instance_valid(body):
+			(body as StaticBody3D).force_update_transform()
 
 
 ## Posizione globale in cui il pilota si aggancia (sopra il pad).
@@ -135,6 +147,7 @@ func _build_pad() -> void:
 	shape.position = Vector3(0.0, -PAD_THICKNESS * 0.5, 0.0)
 	body.add_child(shape)
 	add_child(body)
+	_pad_body = body
 
 
 ## Collider strutturali (StaticBody3D "HullBody"): solo primitive non scalate, dimensionate
@@ -170,11 +183,15 @@ func _build_hull() -> void:
 			_add_hull_shape(_cylinder_shape(14.5, 10.5), Vector3(-34.0, 4.5, 0.0))
 			for z in [-10.0, 10.0]:
 				_add_hull_shape(_cylinder_shape(2.0, 6.5), Vector3(2.0, 24.0, z), r90)
+			# Guglia superiore.
+			_add_hull_shape(_cylinder_shape(1.8, 12.0), Vector3(-34.0, 52.0, 0.0))
 		_:
 			_add_hull_shape(_capsule_shape(13.0, 52.0), Vector3(-24.0, 26.0, 0.0), r90)
 			_add_hull_shape(_box_shape(Vector3(18.0, 5.0, 8.0)), Vector3(-22.0, 2.0, 0.0))
 			for z in [-17.5, 17.5]:
 				_add_hull_shape(_cylinder_shape(1.6, 4.5), Vector3(-18.0, 16.0, z), r90)
+			# Pinna di coda.
+			_add_hull_shape(_box_shape(Vector3(6.5, 8.5, 4.0)), Vector3(5.0, 28.0, 0.0))
 
 
 func _add_hull_shape(shape: Shape3D, pos: Vector3, rot: Vector3 = Vector3.ZERO) -> CollisionShape3D:
@@ -600,7 +617,9 @@ func _emissive(color: Color, energy: float) -> StandardMaterial3D:
 
 func _translucent(color: Color) -> StandardMaterial3D:
 	var m := _mat(color, 0.3)
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	# Pre-pass di profondita': resta organico e traslucido ma scrive nel depth buffer,
+	# quindi non sparisce dietro i banchi di nuvole trasparenti.
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_DEPTH_PRE_PASS
 	m.cull_mode = BaseMaterial3D.CULL_DISABLED
 	m.rim_enabled = true
 	m.rim = 0.6

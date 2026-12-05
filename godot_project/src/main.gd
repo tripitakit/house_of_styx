@@ -158,10 +158,15 @@ func _on_player_died(cause: String, station_name: String) -> void:
 	hud.call("show_game_over", cause, station_name)
 
 
-## Urto strutturale: colpo sordo nel casco proporzionale alla severita'.
+## Urto strutturale: colpo sordo nel casco, scossa della camera e lampo sul visore.
 func _on_player_collided(_impact_speed: float, severity: float, _obstacle_name: String) -> void:
 	if audio != null:
 		audio.call("trigger_impact", severity)
+	if chase_camera != null and chase_camera.has_method("add_impact_shake"):
+		chase_camera.call("add_impact_shake", severity)
+	var visor: Variant = hud.get("visor_overlay") if hud != null else null
+	if visor is Object and is_instance_valid(visor) and (visor as Object).has_method("trigger_impact_flash"):
+		(visor as Object).call("trigger_impact_flash", severity)
 
 
 func _on_player_respawned(_station: Node3D) -> void:

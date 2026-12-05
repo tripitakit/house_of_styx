@@ -33,11 +33,23 @@ const AUTO_DOCK_COOLDOWN: float = 2.0
 ## Urti contro scafi e organismi: rimbalzo lungo la normale, danno sopra 6 m/s effettivi.
 const IMPACT_COOLDOWN_S: float = 0.45
 const LAUNCH_IMPACT_COOLDOWN_S: float = 0.25
+## Contatto lieve (2.5..6 m/s): rimbalzo, colpetto audio, scossa e flash, nessun danno alla tuta.
+const CONTACT_FEEDBACK_SPEED_MS: float = 2.5
+const CONTACT_FEEDBACK_SEVERITY: float = 0.18
+const CONTACT_COOLDOWN_RATIO: float = 0.75
+## Collider alare: capsula orizzontale lungo X (apertura), attiva solo in volo.
+const WING_COLLIDER_RADIUS: float = 0.42
+const WING_COLLIDER_HEIGHT: float = 5.4
+const WING_COLLIDER_POS: Vector3 = Vector3(0.0, 0.25, 0.15)
 const RESTITUTION_RIGID: float = 0.35
 const RESTITUTION_BIO: float = 0.52
 const TANGENT_RETENTION: float = 0.72
 const IMPACT_MIN_PUSH_MS: float = 3.5
 const IMPACT_BIO_MULT: float = 0.65
+## Ventaglio delle penne remiganti: angolo (rad) della penna f-esima rispetto all'apertura alare.
+const PRIMARY_FAN_BASE: float = 0.35
+const PRIMARY_FAN_STEP: float = 0.16
+const PRIMARY_COUNT: int = 5
 const KIND_HABITAT: String = "habitat"
 const KIND_WILD_FLOATER: String = "wild_floater"
 const KIND_TRAWLER: String = "trawler"
@@ -73,6 +85,7 @@ var last_telemetry: Dictionary = {}
 
 var _dock_cooldown: float = 0.0
 var _impact_cooldown: float = 0.0
+var _wing_collider: CollisionShape3D
 var _pitch_input: float = 0.0
 var _roll_input: float = 0.0
 var _anim_time: float = 0.0
@@ -94,8 +107,15 @@ var _balloon_scale: float = 0.0
 ## Ultima rotta orizzontale valida: serve quando il pilota punta il muso in verticale.
 var _balloon_flat_heading: Vector3 = Vector3.FORWARD
 var _visor_material: StandardMaterial3D
+## Rotazione di radice delle ali: solo rollio differenziale e diedro (la freccia sta nelle giunzioni).
 var _wing_flight_left: Vector3 = Vector3.ZERO
 var _wing_flight_right: Vector3 = Vector3.ZERO
+## Ritrazione delle ali col pallone aperto [0, 1] e chiusura dovuta al beccheggio [0, 1].
+var _balloon_retract: float = 0.0
+var _pitch_wing_closure: float = 0.0
+## Velocita' normalizzata (freccia extra) e fase dell'onda elastica sulle giunzioni.
+var _wing_speed_k: float = 0.0
+var _wing_flex_phase: float = 0.0
 
 
 func _ready() -> void:
@@ -248,9 +268,11 @@ func _toggle_balloon() -> void:
 	if balloon_active:
 		var rec := suit.retract_balloon()
 		balloon_active = false
+		_sync_wing_collider()
 		hud_message.emit("Pallone ritirato: +%.0f%% O2 recuperato" % rec, Color(0.9, 0.9, 0.9))
 	elif suit.deploy_balloon():
 		balloon_active = true
+		_sync_wing_collider()
 		hud_message.emit("PALLONE DISPIEGATO (-%.0f%% O2 trasferito)" % SuitSystemsScript.BALLOON_O2_COST, Color(0.6, 0.9, 1.0))
 	else:
 		hud_message.emit("PALLONE RIFIUTATO: O2 insufficiente (serve >= %.0f%%)" % SuitSystemsScript.BALLOON_MIN_O2, Color(1.0, 0.35, 0.3))
@@ -263,6 +285,8 @@ func dock_at(station: Node3D, instant: bool = false) -> void:
 	var previous_state := state
 	if instant or previous_state != FlightState.FLYING:
 		animator.reset_standing()
+		_balloon_retract = 0.0
+		_pitch_wing_closure = 0.0
 	else:
 		animator.start_landing()
 	last_pose = animator.step(0.0)
@@ -275,6 +299,7 @@ func dock_at(station: Node3D, instant: bool = false) -> void:
 	if is_safe_respawn_station(station):
 		last_station = station
 	state = FlightState.DOCKED
+	_sync_wing_collider()
 	# All'attracco il pallone si chiude e l'O2 prestato torna nelle bombole.
 	if balloon_active or suit.balloon_stored_o2 > 0.0:
 		suit.retract_balloon()
@@ -305,6 +330,7 @@ func launch() -> void:
 		return
 	var station := current_station
 	state = FlightState.FLYING
+	_sync_wing_collider()
 	current_station = null
 	_set_station_pilot_docked(station, false)
 	_dock_cooldown = AUTO_DOCK_COOLDOWN
@@ -331,6 +357,9 @@ func respawn() -> void:
 	balloon_active = false
 	death_cause = ""
 	state = FlightState.FLYING
+	_sync_wing_collider()
+	_balloon_retract = 0.0
+	_pitch_wing_closure = 0.0
 	velocity = Vector3.ZERO
 	var station := last_station
 	if station != null:
@@ -343,6 +372,9 @@ func respawn() -> void:
 func _die(status_value: int) -> void:
 	_set_station_pilot_docked(current_station, false)
 	state = FlightState.DEAD
+	_sync_wing_collider()
+	_balloon_retract = 0.0
+	_pitch_wing_closure = 0.0
 	balloon_active = false
 	thrust_ratio = 0.0
 	death_cause = SuitSystemsScript.status_name(status_value)
@@ -400,12 +432,18 @@ func _resolve_collisions(pre_slide_vel: Vector3) -> void:
 		return
 	velocity = best["velocity"]
 	var eff := float(best["effective_speed"])
-	if _impact_cooldown > 0.0 or eff < SuitSystemsScript.IMPACT_SAFE_SPEED_MS:
+	if _impact_cooldown > 0.0 or eff < CONTACT_FEEDBACK_SPEED_MS:
+		return
+	var obstacle := _station_name(best_station) if best_station != null else "struttura"
+	if eff < SuitSystemsScript.IMPACT_SAFE_SPEED_MS:
+		# Contatto lieve: si sente e si vede, la tuta resta integra.
+		_impact_cooldown = IMPACT_COOLDOWN_S * CONTACT_COOLDOWN_RATIO
+		collided.emit(eff, CONTACT_FEEDBACK_SEVERITY, obstacle)
+		hud_message.emit("Contatto con %s (%.1f m/s)" % [obstacle, eff], Color(0.95, 0.85, 0.55))
 		return
 	_impact_cooldown = IMPACT_COOLDOWN_S
 	var res := suit.apply_impact(eff)
 	var sev := float(res.get("severity", 0.0))
-	var obstacle := _station_name(best_station) if best_station != null else "struttura"
 	collided.emit(eff, maxf(sev, 0.15), obstacle)
 	if bool(res.get("lethal", false)):
 		hud_message.emit("SCHIANTO contro %s (%.0f m/s)" % [obstacle, eff], Color(1.0, 0.3, 0.2))
@@ -582,8 +620,27 @@ const VISOR_SILVER: Color = Color(0.86, 0.90, 0.95)
 ## Modulo motore flatpack: larghezza (X), altezza (Y), lunghezza (Z).
 const FLATPACK_SIZE: Vector3 = Vector3(0.78, 0.24, 0.95)
 const WING_SEGMENTS: int = 3
-## Ali ripiegate a fisarmonica sul pad: angolo di freccia (rad) per sezione.
-const WING_FOLD_SWEEPS: Array = [1.45, -1.5, 1.4]
+## Pose delle 3 porzioni alari (spalla/omero, gomito/avambraccio, polso/mano), in rad:
+## freccia (sweep, verso dietro), arco/diedro (arch, verso l'alto), torsione della corda (twist).
+## Aperto: arco naturale da gabbiano/rapace.
+const WING_OPEN_SWEEPS: Array = [0.12, 0.26, 0.42]
+const WING_OPEN_ARCH: Array = [0.14, 0.02, -0.07]
+const WING_OPEN_TWIST: Array = [0.04, 0.0, -0.04]
+## Picchiata o cabrata ripida: ali raccolte all'indietro come un falco.
+const WING_DIVE_SWEEPS: Array = [1.10, 1.32, 1.48]
+const WING_DIVE_ARCH: Array = [0.24, -0.08, -0.22]
+const WING_DIVE_TWIST: Array = [0.12, -0.06, -0.14]
+## Piega anatomica compatta (pallone aperto / pad): gomito sollevato lungo il fianco.
+const WING_FOLD_SWEEPS: Array = [1.45, -1.32, 1.38]
+const WING_FOLD_ARCH: Array = [0.20, 0.44, -0.32]
+const WING_FOLD_TWIST: Array = [0.35, 0.55, -0.20]
+## Chiusura col beccheggio: piena a -75 gradi (picchiata) e a +85 gradi (cabrata quasi verticale).
+const WING_PITCH_DIVE_FULL_DEG: float = -75.0
+const WING_PITCH_OPEN_HIGH_DEG: float = 45.0
+const WING_PITCH_CLIMB_FULL_DEG: float = 85.0
+## Velocita' (1/s) di ritrazione col pallone e di chiusura col beccheggio.
+const BALLOON_WING_RETRACT_RATE: float = 2.2
+const PITCH_WING_CLOSURE_RATE: float = 5.0
 ## Gambe: anca -> ginocchio -> caviglia (lungo +Z nel riferimento prono del corpo).
 const HIP_Z: float = 0.82
 const THIGH_LENGTH: float = 0.56
@@ -597,6 +654,24 @@ func _build_collision() -> void:
 	sphere.radius = 1.2
 	shape.shape = sphere
 	add_child(shape)
+	# Ali: le punte toccano gli scafi prima del busto. Forma non scalata, ruotata lungo X.
+	_wing_collider = CollisionShape3D.new()
+	_wing_collider.name = "WingCollider"
+	var capsule := CapsuleShape3D.new()
+	capsule.radius = WING_COLLIDER_RADIUS
+	capsule.height = WING_COLLIDER_HEIGHT
+	_wing_collider.shape = capsule
+	_wing_collider.position = WING_COLLIDER_POS
+	_wing_collider.rotation = Vector3(0.0, 0.0, PI * 0.5)
+	add_child(_wing_collider)
+	_sync_wing_collider()
+
+
+## Collider alare attivo solo in volo ad ali aperte: attraccato, morto o col pallone aperto
+## (ali retratte) niente contatti fantasma larghi 5.4 m.
+func _sync_wing_collider() -> void:
+	if _wing_collider != null:
+		_wing_collider.disabled = (state != FlightState.FLYING) or balloon_active
 
 
 func _build_visuals() -> void:
@@ -742,6 +817,13 @@ func _build_helmet() -> void:
 
 ## Ala steampunk a falco: braccio (spalla), ala media e punta con primarie appuntite.
 ## Centine e puntoni in ottone, membrana scura rivettata.
+## Rotazione Euler della penna f-esima: apice del PrismMesh (+Y locale) in fuori (side * X)
+## e all'indietro (+Z, bordo d'uscita), come le remiganti di un falco.
+static func primary_feather_rotation(side: float, f: int) -> Vector3:
+	var fa := side * (PRIMARY_FAN_BASE + float(f) * PRIMARY_FAN_STEP)
+	return Vector3(PI * 0.5, 0.0, fa - side * PI * 0.5)
+
+
 func _build_wing(side: float) -> Node3D:
 	var pivot := Node3D.new()
 	pivot.name = "WingRight" if side > 0.0 else "WingLeft"
@@ -794,17 +876,16 @@ func _build_wing(side: float) -> Node3D:
 		root_x += span * cos(sweep) * 0.95
 		root_z += span * sin(sweep) * 0.95
 
-	# Penne remiganti appuntite all'estremita' e winglet.
+	# Penne remiganti appuntite all'estremita' (nessuno spoiler verticale).
 	var tip := Node3D.new()
 	tip.name = "Primaries"
 	tip.position = Vector3(side * root_x, 0.0, root_z)
 	pivot.add_child(tip)
-	for f in range(5):
+	for f in range(PRIMARY_COUNT):
 		var feather := PrismMesh.new()
 		feather.size = Vector3(0.14, 0.75 - f * 0.08, 0.025)
-		var fa := side * (0.35 + f * 0.16)
-		_add_mesh(tip, feather, membrane, Vector3(side * 0.2, 0.0, 0.1 + f * 0.13), Vector3(PI * 0.5, 0.0, -fa - side * PI * 0.5))
-	_add_mesh(tip, _box(Vector3(0.04, 0.42, 0.34)), _copper_mat(), Vector3(0.0, 0.18, 0.15))
+		var fmesh := _add_mesh(tip, feather, membrane, Vector3(side * 0.2, 0.0, 0.1 + f * 0.13), primary_feather_rotation(side, f))
+		fmesh.name = "Feather_%d" % f
 	# Marker della punta d'ala: origine delle scie (wingtip trails).
 	var tip_marker := Node3D.new()
 	tip_marker.name = "WingTipRight" if side > 0.0 else "WingTipLeft"
@@ -907,15 +988,25 @@ func _update_visuals(delta: float) -> void:
 	if _visual_root == null:
 		return
 	var flying := state == FlightState.FLYING
-	# Ali: diedro con il beccheggio, svergolamento differenziale con il rollio,
-	# freccia aumentata ad alta velocita' (ali raccolte da falco in picchiata).
-	var speed_k := clampf(velocity.length() / FlightPhysicsScript.MAX_SPEED, 0.0, 1.0)
-	var sweep := lerpf(0.0, 0.32, speed_k) if flying else 0.55
+	# Radice delle ali: diedro col beccheggio (entrambe le spalle su) e rollio differenziale.
+	# La freccia (anche quella da velocita') sta nelle tre giunzioni.
+	var speed_k := clampf(velocity.length() / FlightPhysicsScript.MAX_SPEED, 0.0, 1.0) if flying else 0.0
+	var turbulence := clampf(_finite(last_flight.get("turbulence", 0.0)), 0.0, 1.0)
 	var dihedral := (0.08 + _pitch_input * 0.12) if flying else 0.25
-	var flap := sin(_anim_time * 7.0) * 0.015 * float(last_flight.get("turbulence", 0.0))
+	var flap := sin(_anim_time * 7.0) * 0.015 * turbulence
 	var k := clampf(delta * 6.0, 0.0, 1.0)
-	_wing_flight_left = _wing_flight_left.lerp(Vector3(-_roll_input * 0.18, -sweep, dihedral + flap), k)
-	_wing_flight_right = _wing_flight_right.lerp(Vector3(_roll_input * 0.18, sweep, -dihedral - flap), k)
+	_wing_flight_left = _wing_flight_left.lerp(Vector3(-_roll_input * 0.14, 0.0, -(dihedral + flap)), k)
+	_wing_flight_right = _wing_flight_right.lerp(Vector3(_roll_input * 0.14, 0.0, dihedral + flap), k)
+	_wing_speed_k = lerpf(_wing_speed_k, speed_k, k)
+	_wing_flex_phase = fmod(_wing_flex_phase + delta * (2.5 + 4.0 * speed_k + 3.0 * turbulence), TAU * 64.0)
+	# Pallone aperto: ali retratte. Picchiata o cabrata quasi verticale: ali chiuse indietro.
+	if flying:
+		_balloon_retract = move_toward(_balloon_retract, 1.0 if balloon_active else 0.0, delta * BALLOON_WING_RETRACT_RATE)
+		var target_c := pitch_wing_closure(get_attitude_deg().x) if not balloon_active else 0.0
+		_pitch_wing_closure = move_toward(_pitch_wing_closure, target_c, delta * PITCH_WING_CLOSURE_RATE)
+	else:
+		_balloon_retract = 0.0
+		_pitch_wing_closure = 0.0
 	if last_pose.is_empty():
 		last_pose = animator.step(0.0)
 	_apply_pose(last_pose)
@@ -960,7 +1051,9 @@ func _apply_pose(pose: Dictionary) -> void:
 	var leg_bend := _finite(pose.get("leg_bend", 0.0))
 	var leg_spread := _finite(pose.get("leg_spread", 0.0))
 	var arm_pitch := _finite(pose.get("arm_pitch", 0.0))
-	var fold := clampf(_finite(pose.get("wing_fold", 0.0)), 0.0, 1.0)
+	# Piega effettiva: animator (pad/atterraggio) oppure ritrazione col pallone aperto.
+	var anim_fold := clampf(_finite(pose.get("wing_fold", 0.0)), 0.0, 1.0)
+	var fold := maxf(anim_fold, clampf(_balloon_retract, 0.0, 1.0))
 	var flare := clampf(_finite(pose.get("wing_flare", 0.0)), 0.0, 1.0)
 	_body_pivot.rotation = Vector3(body_pitch, 0.0, 0.0)
 	_body_pivot.position = Vector3(0.0, _finite(pose.get("body_y_offset", 0.0)), 0.0)
@@ -981,29 +1074,71 @@ func _apply_pose(pose: Dictionary) -> void:
 	_apply_wing_pose(_wing_right, _wing_flight_right, fold, flare)
 
 
-## Ala: articolazione di volo attenuata dalla piega, flare in frenata (bordo d'attacco su),
-## sezioni ripiegate a fisarmonica dietro la schiena quando fold -> 1.
+## Chiusura delle ali [0, 1] dal beccheggio: aperte tra 0 e +45 gradi, chiuse
+## gradualmente in picchiata (piena a -75) e verso la verticale (piena a +85). NaN/INF -> 0.
+static func pitch_wing_closure(pitch_deg: float) -> float:
+	if is_nan(pitch_deg) or is_inf(pitch_deg):
+		return 0.0
+	if pitch_deg < 0.0:
+		var t := clampf(-pitch_deg / absf(WING_PITCH_DIVE_FULL_DEG), 0.0, 1.0)
+		return lerpf(t, t * t * (3.0 - 2.0 * t), 0.45)
+	if pitch_deg > WING_PITCH_OPEN_HIGH_DEG:
+		var span := maxf(WING_PITCH_CLIMB_FULL_DEG - WING_PITCH_OPEN_HIGH_DEG, 1.0)
+		var t := clampf((pitch_deg - WING_PITCH_OPEN_HIGH_DEG) / span, 0.0, 1.0)
+		return lerpf(t, t * t * (3.0 - 2.0 * t), 0.5)
+	return 0.0
+
+
+## Rotazioni Euler (twist, freccia, arco) delle 3 porzioni alari: volo aperto -> picchiata
+## con pitch_closure, poi piega compatta con fold. sy > 0 porta entrambe le ali indietro (+Z),
+## sz > 0 le solleva (+Y). speed_k aggiunge freccia, flex_wave un'onda elastica sulle giunzioni.
+static func compute_wing_segment_rotations(side: float, fold: float, pitch_closure: float,
+		speed_k: float = 0.0, flex_wave: float = 0.0) -> Array[Vector3]:
+	var sd := 1.0 if (is_nan(side) or side >= 0.0) else -1.0
+	var c := clampf(_finite(pitch_closure), 0.0, 1.0)
+	var f := clampf(_finite(fold), 0.0, 1.0)
+	var sk := clampf(_finite(speed_k), 0.0, 1.0)
+	var wave := _finite(flex_wave)
+	var out: Array[Vector3] = []
+	for i in range(WING_SEGMENTS):
+		var sy_flight := lerpf(float(WING_OPEN_SWEEPS[i]), float(WING_DIVE_SWEEPS[i]), c) + 0.08 * sk * (1.0 - c) * (0.4 + 0.3 * float(i))
+		var wave_att := 1.0 - maxf(c, f)
+		var joint_wave := sin(wave - float(i) * 0.45) * 0.05 * (0.5 + 0.5 * float(i)) * wave_att
+		var sz_flight := lerpf(float(WING_OPEN_ARCH[i]), float(WING_DIVE_ARCH[i]), c) + joint_wave
+		var sx_flight := lerpf(float(WING_OPEN_TWIST[i]), float(WING_DIVE_TWIST[i]), c)
+		var sy := lerpf(sy_flight, float(WING_FOLD_SWEEPS[i]), f)
+		var sz := lerpf(sz_flight, float(WING_FOLD_ARCH[i]), f)
+		var sx := lerpf(sx_flight, float(WING_FOLD_TWIST[i]), f)
+		out.append(Vector3(sx, -sd * sy, sd * sz))
+	return out
+
+
+## Ala: radice (rollio differenziale + diedro, attenuati da piega e chiusura), flare in frenata,
+## catena cinematica 3D sulle tre giunzioni (sempre congiunte) e remiganti allineate all'ultima.
 func _apply_wing_pose(wing: Node3D, flight_rot: Vector3, fold: float, flare: float) -> void:
 	if wing == null:
 		return
 	var side: float = wing.get_meta("side", 1.0)
 	var spans: Array = wing.get_meta("spans", [])
-	var sweeps: Array = wing.get_meta("sweeps", [])
-	wing.rotation = flight_rot * (1.0 - fold) + Vector3(-flare * 0.55, 0.0, -side * flare * 0.3) * (1.0 - fold)
-	var root := Vector2.ZERO
-	var angle := 0.0
-	for i in range(spans.size()):
+	var root_att := 1.0 - maxf(fold, _pitch_wing_closure * 0.7)
+	wing.rotation = flight_rot * root_att + Vector3(-flare * 0.55, 0.0, -side * flare * 0.3) * (1.0 - fold)
+	var seg_rots := compute_wing_segment_rotations(side, fold, _pitch_wing_closure, _wing_speed_k, _wing_flex_phase)
+	var pos := Vector3.ZERO
+	for i in range(mini(spans.size(), seg_rots.size())):
 		var seg := wing.get_node_or_null("WingSegment_%d" % i) as Node3D
 		if seg == null:
 			continue
-		angle = lerpf(float(sweeps[i]), float(WING_FOLD_SWEEPS[i]), fold)
-		seg.position = Vector3(side * root.x, fold * 0.05 * float(i), root.y)
-		seg.rotation = Vector3(0.0, -side * angle, 0.0)
-		root += Vector2(cos(angle), sin(angle)) * float(spans[i]) * 0.95
+		seg.position = pos
+		seg.rotation = seg_rots[i]
+		pos += seg.basis * Vector3(side * float(spans[i]) * 0.95, 0.0, 0.0)
 	var tip := wing.get_node_or_null("Primaries") as Node3D
 	if tip != null:
-		tip.position = Vector3(side * root.x, fold * 0.15, root.y)
-		tip.rotation = Vector3(0.0, -side * angle * fold, 0.0)
+		tip.position = pos
+		var last := WING_SEGMENTS - 1
+		var tip_sy_delta := lerpf(lerpf(0.0, float(WING_DIVE_SWEEPS[last]) - float(WING_OPEN_SWEEPS[last]), _pitch_wing_closure),
+			float(WING_FOLD_SWEEPS[last]) - float(WING_OPEN_SWEEPS[last]), fold)
+		var last_rot: Vector3 = seg_rots[seg_rots.size() - 1]
+		tip.rotation = Vector3(last_rot.x * 0.7, -side * tip_sy_delta, last_rot.z * 0.7)
 
 
 static func _finite(v: Variant) -> float:

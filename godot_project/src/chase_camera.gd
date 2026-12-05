@@ -14,7 +14,13 @@ extends Camera3D
 
 var target: Node3D = null
 
+## Scossa impulsiva da urto: picco massimo e decadimento esponenziale (1/s).
+const IMPACT_SHAKE_MAX: float = 0.65
+const IMPACT_SHAKE_DECAY: float = 6.5
+
 var _shake_strength: float = 0.0
+## Scossa da urto corrente: sale con add_impact_shake, decade in _process.
+var _impact_shake: float = 0.0
 var _shake_time: float = 0.0
 ## Direzione orizzontale del muso: aggiornata solo se il pilota non e' in verticale.
 var _flat_heading: Vector3 = Vector3.FORWARD
@@ -59,7 +65,23 @@ func update_from_telemetry(data: Dictionary) -> void:
 	_shake_strength = clampf(shake, 0.0, 0.35)
 
 
+## Colpo sulla camera per un urto: severita' [0, 1], picco fino a IMPACT_SHAKE_MAX.
+func add_impact_shake(severity: float) -> void:
+	if is_nan(severity) or is_inf(severity) or severity <= 0.0:
+		return
+	_impact_shake = maxf(_impact_shake, IMPACT_SHAKE_MAX * clampf(severity, 0.0, 1.0))
+
+
+func get_impact_shake() -> float:
+	return _impact_shake
+
+
 func _process(delta: float) -> void:
+	if is_nan(delta) or is_inf(delta) or delta < 0.0:
+		return
+	_impact_shake *= exp(-IMPACT_SHAKE_DECAY * delta)
+	if _impact_shake < 0.001:
+		_impact_shake = 0.0
 	if target == null or not is_instance_valid(target):
 		return
 	_shake_time += delta
@@ -72,7 +94,7 @@ func _process(delta: float) -> void:
 		sin(_shake_time * 23.0) + 0.5 * sin(_shake_time * 41.0 + 1.3),
 		sin(_shake_time * 19.0 + 0.7) + 0.5 * sin(_shake_time * 37.0 + 2.1),
 		0.0
-	) * _shake_strength
+	) * (_shake_strength + _impact_shake)
 	var look_target := _look_point() + shake_offset
 
 	var desired_basis := safe_looking_basis(look_target - global_position, global_transform.basis)

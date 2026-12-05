@@ -53,6 +53,10 @@ const DEFAULT_CELLS: Array = [
 	{"id": "colonne_thermique_nord", "kind": "updraft", "pos_xz": [70.0, -330.0], "alt_km": 53.0, "radius_m": 90.0, "height_km": 8.0, "vertical_ms": 10.5, "swirl_ms": 2.0, "lightning_rate": 0.0},
 	{"id": "colonne_thermique_ouest", "kind": "updraft", "pos_xz": [-220.0, -120.0], "alt_km": 50.5, "radius_m": 80.0, "height_km": 6.0, "vertical_ms": 9.0, "swirl_ms": 3.0, "lightning_rate": 0.0},
 	{"id": "chute_des_profondeurs", "kind": "downdraft", "pos_xz": [260.0, -400.0], "alt_km": 49.0, "radius_m": 100.0, "height_km": 5.0, "vertical_ms": -10.0, "swirl_ms": 4.0, "lightning_rate": 0.1},
+	{"id": "colonne_thermique_est", "kind": "updraft", "pos_xz": [780.0, -360.0], "alt_km": 54.5, "radius_m": 110.0, "height_km": 8.0, "vertical_ms": 11.0, "swirl_ms": 2.0, "lightning_rate": 0.0},
+	{"id": "colonne_thermique_nord_ouest", "kind": "updraft", "pos_xz": [-680.0, -760.0], "alt_km": 55.5, "radius_m": 110.0, "height_km": 8.0, "vertical_ms": 11.0, "swirl_ms": 2.0, "lightning_rate": 0.0},
+	{"id": "vortex_meridional", "kind": "storm_vortex", "pos_xz": [-540.0, 680.0], "alt_km": 46.8, "radius_m": 160.0, "height_km": 6.0, "vertical_ms": 7.0, "swirl_ms": 14.5, "lightning_rate": 0.42},
+	{"id": "abime_oriental", "kind": "downdraft", "pos_xz": [1080.0, 640.0], "alt_km": 49.0, "radius_m": 110.0, "height_km": 5.0, "vertical_ms": -10.0, "swirl_ms": 4.0, "lightning_rate": 0.12},
 ]
 
 var cells: Array = []

@@ -88,6 +88,11 @@ func _initialize() -> void:
 	_run("cockpit_dashboard_unit", _test_cockpit_dashboard_unit)
 	_run("suit_gauges_dashboard", _test_suit_gauges)
 	_run("collision_rebound", _test_collision_rebound)
+	_run("primary_feathers_orientation", _test_primary_feathers_unit)
+	_run("wing_pitch_closure_curve", _test_wing_pitch_closure)
+	_run("wing_segment_rotations", _test_wing_segment_rotations)
+	_run("expanded_world_data", _test_expanded_world_data)
+	_run("impact_shake_and_visor_flash", _test_impact_shake_flash_unit)
 	_run("suit_apply_impact", _test_suit_apply_impact)
 	_run("audio_impact_thud", _test_audio_impact)
 	_run("hud_marker_alpha_unit", _test_marker_alpha_unit)
@@ -140,6 +145,14 @@ func _process(_delta: float) -> bool:
 		_run("calm_band_visuals", _test_calm_band_visuals)
 		_run("hull_colliders_in_scene", _test_hull_colliders_scene)
 		_run("collisions_in_scene", _test_collisions_scene)
+		_run("primary_feathers_in_scene", _test_primary_feathers_scene)
+		_run("wing_no_vertical_spoilers", _test_wing_no_spoilers_scene)
+		_run("wing_3d_articulation_in_scene", _test_wing_articulation_scene)
+		_run("wing_balloon_retract_in_scene", _test_wing_balloon_retract_scene)
+		_run("opaque_styx_organisms", _test_opaque_organisms_scene)
+		_run("physics_bodies_synced", _test_physics_sync_scene)
+		_run("wing_collider_lateral_contact", _test_wing_collider_scene)
+		_run("collided_feedback_wiring", _test_collided_wiring_scene)
 		_finish()
 		return true
 	return false
@@ -244,7 +257,26 @@ func _test_zones() -> void:
 
 func _test_json_habitats() -> void:
 	var m := _model()
-	_check(m.habitats.size() == 4, "4 habitat nel JSON")
+	_check(m.habitats.size() == 10, "10 habitat nel JSON (%d)" % m.habitats.size())
+	var high := 0
+	var max_alt := 0.0
+	for h in m.habitats:
+		if float(h["alt_km"]) >= 58.0:
+			high += 1
+		max_alt = maxf(max_alt, float(h["alt_km"]))
+	_check(high >= 6, "almeno 6 habitat d'alta quota >= 58 km (%d)" % high)
+	_approx(max_alt, 62.8, 0.001, "habitat piu' alto a 62.8 km")
+	var by_id := {}
+	for h in m.habitats:
+		by_id[str(h["id"])] = h
+	# I 4 habitat storici restano invariati.
+	for ref in [["relais_daquillon", 52.0, Vector2(0.0, 0.0), "frontier_aerostat"],
+			["causapscal_profondeurs", 46.0, Vector2(320.0, -240.0), "bio_trawler"],
+			["poste_saint_laurent", 56.0, Vector2(-360.0, -280.0), "colony_relay"],
+			["causapscal_vents", 61.5, Vector2(120.0, -620.0), "colony_aerostat"]]:
+		var h: Dictionary = by_id.get(ref[0], {})
+		_check(not h.is_empty() and is_equal_approx(float(h["alt_km"]), ref[1]) and (h["pos_xz"] as Vector2).is_equal_approx(ref[2])
+			and str(h["style"]) == ref[3], "habitat storico %s invariato" % ref[0])
 	var names: Array = []
 	for h in m.habitats:
 		names.append(h["name"])
@@ -643,15 +675,19 @@ func _test_physics_habitats_reachable() -> void:
 		var t := 0.0
 		var max_vy := -INF
 		var vy_top := 0.0
-		while t < 180.0 and m.world_y_to_altitude_km(y) < 61.5:
+		# Habitat piu' alto dell'arcipelago espanso (62.8 km).
+		var top_alt := 0.0
+		for h in m.habitats:
+			top_alt = maxf(top_alt, float(h["alt_km"]))
+		while t < 180.0 and m.world_y_to_altitude_km(y) < top_alt:
 			v = fp.compute_step(v, basis, m.sample(m.world_y_to_altitude_km(y)), 1.0, false, dt)["velocity"]
 			y += v.y * dt
 			t += dt
 			max_vy = maxf(max_vy, v.y)
 			vy_top = v.y
-		_check(m.world_y_to_altitude_km(y) >= 61.5 and t < 60.0, "Causapscal-des-Vents raggiungibile a %.0f gradi in < 60 s (t=%.1f s)" % [pitch, t])
+		_check(top_alt >= 62.8 and m.world_y_to_altitude_km(y) >= top_alt and t < 60.0, "habitat a %.1f km raggiungibile a %.0f gradi in < 60 s (t=%.1f s)" % [top_alt, pitch, t])
 		_check(max_vy < 12.0, "rateo di salita mai da razzo (max %.2f)" % max_vy)
-		_check(vy_top < max_vy - 0.5, "il rateo cala salendo verso 61.5 km (%.2f vs max %.2f)" % [vy_top, max_vy])
+		_check(vy_top < max_vy - 0.5, "il rateo cala salendo verso l'habitat piu' alto (%.2f vs max %.2f)" % [vy_top, max_vy])
 
 
 # --- Ecosistema (EcosystemModel, SuitSystems.refuel con profilo) ---------------------
@@ -695,14 +731,14 @@ func _test_ecosystem_composition() -> void:
 			var xz: Vector2 = h["pos_xz"]
 			var pad := Vector3(xz.x, m.altitude_km_to_world_y(float(h["alt_km"])), xz.y)
 			_check((o["base_center"] as Vector3 + o["member_offset"] as Vector3).distance_to(pad) >= 35.0, "centro di %s lontano da %s" % [o["id"], h["id"]])
-			# Piu' giri del corridoio del vento (0..600 s) con ricircolo di gruppo.
-			for i in range(301):
+			# Piu' giri del corridoio del vento (0..1200 s) con ricircolo di gruppo.
+			for i in range(601):
 				var p := EcosystemModelScript.compute_wrapped_position(o, float(i) * 2.0)
 				worst = minf(worst, p.distance_to(pad) - float(o["radius_m"]))
 	_check(worst >= 35.0, "deriva lontana dai pad (margine minimo %.1f m)" % worst)
-	# Nessuna collisione tra organismi (anche di gruppi diversi) su 0..600 s.
+	# Nessuna collisione tra organismi (anche di gruppi diversi) su 0..1200 s.
 	var min_gap := INF
-	for i in range(301):
+	for i in range(601):
 		var t := float(i) * 2.0
 		var pos: Array[Vector3] = []
 		for o in eco.organisms:
@@ -763,7 +799,7 @@ func _test_ecosystem_wind_drift() -> void:
 	var E := EcosystemModelScript
 	_check(E.WIND_DRIFT_SCALE == FlightPhysicsScript.WIND_DRIFT_SCALE, "stessa scala del vento di FlightPhysics")
 	_check(E.WIND_COUPLING_FLOATER == 0.9 and E.WIND_COUPLING_TRAWLER == 0.65, "accoppiamenti 0.90 / 0.65")
-	_check(E.CORRIDOR_X_MAX - E.CORRIDOR_X_MIN == E.CORRIDOR_SPAN_M and E.CORRIDOR_SPAN_M == 1400.0, "corridoio -650..750 m")
+	_check(E.CORRIDOR_X_MAX - E.CORRIDOR_X_MIN == E.CORRIDOR_SPAN_M and E.CORRIDOR_SPAN_M == 3400.0 and E.CORRIDOR_X_MIN == -1700.0, "corridoio -1700..1700 m")
 	# Campionamento del vento dagli strati.
 	var layers := [{"alt_km": 55.0, "wind_speed_ms": 75.0}, {"alt_km": 50.0, "wind_speed_ms": 65.0}, {"alt_km": 60.0, "wind_speed_ms": 90.0}]
 	_approx(E.sample_wind_speed_ms(layers, 52.5), 70.0, 0.0001, "vento interpolato a 52.5 km")
@@ -777,9 +813,9 @@ func _test_ecosystem_wind_drift() -> void:
 	_check(E.wind_drift_vx(E.KIND_WILD_FLOATER, NAN) > 0.0 and E.wind_drift_vx(E.KIND_TRAWLER, -10.0) == 0.0, "vento non finito o negativo gestito")
 	# Ricircolo.
 	_approx(E.corridor_wrap_shift(0.0), 0.0, 0.0, "nessuno shift dentro il corridoio")
-	_approx(E.corridor_wrap_shift(749.0), 0.0, 0.0, "ancora dentro a 749 m")
-	_approx(E.corridor_wrap_shift(751.0), 1400.0, 0.0, "oltre il bordo sottovento: rientra")
-	_approx(E.corridor_wrap_shift(-700.0), -1400.0, 0.0, "oltre il bordo sopravento")
+	_approx(E.corridor_wrap_shift(1699.0), 0.0, 0.0, "ancora dentro a 1699 m")
+	_approx(E.corridor_wrap_shift(1701.0), 3400.0, 0.0, "oltre il bordo sottovento: rientra")
+	_approx(E.corridor_wrap_shift(-1750.0), -3400.0, 0.0, "oltre il bordo sopravento")
 	_approx(E.corridor_wrap_shift(NAN), 0.0, 0.0, "x NaN gestito")
 	# Dati reali: vento per quota e tipo.
 	var eco := _ecosystem()
@@ -799,9 +835,10 @@ func _test_ecosystem_wind_drift() -> void:
 	for o in eco.organisms:
 		var vx := float(o["wind_vx"])
 		if str(o["kind"]) == E.KIND_TRAWLER:
-			_check(vx >= 4.5 and vx <= 5.4, "%s: trawler 4.7-5.2 m/s (%.2f)" % [o["id"], vx])
+			_check(vx >= 4.5 and vx <= 5.6, "%s: trawler 4.7-5.5 m/s (%.2f)" % [o["id"], vx])
 		else:
-			_check(vx >= 6.7 and vx <= 9.0, "%s: floater 6.8-8.9 m/s (%.2f)" % [o["id"], vx])
+			# Fino a ~9.8 m/s per i floater d'alta quota (vento ~90 m/s a 60 km).
+			_check(vx >= 6.7 and vx <= 10.0, "%s: floater 6.8-9.8 m/s (%.2f)" % [o["id"], vx])
 	# Membri dello stesso gruppo: stessa deriva.
 	for g in eco.groups:
 		var vxs := {}
@@ -1066,7 +1103,7 @@ func _test_pause_menu_unit() -> void:
 
 func _test_scene_smoke() -> void:
 	var habitats := _scene.get_node_or_null("Habitats")
-	_check(habitats != null and habitats.get_child_count() == 4, "4 habitat istanziati in scena")
+	_check(habitats != null and habitats.get_child_count() == 10, "10 habitat istanziati in scena")
 	if habitats != null:
 		var styles: Array = []
 		for child in habitats.get_children():
@@ -1473,7 +1510,7 @@ func _test_scene_weather_audio_radar() -> void:
 		_check(radar.anchor_left == 1.0 and radar.anchor_top == 1.0, "radar ancorato in basso a destra")
 		for vp in [Vector2(1280.0, 720.0), Vector2(1600.0, 900.0), Vector2(1920.0, 1080.0)]:
 			_check(_rect_inside(_anchored_rect(radar, vp), Rect2(Vector2.ZERO, vp)), "radar visibile a %s" % vp)
-		_check((radar.get("last_blips") as Array).size() == 4, "4 habitat sul radar")
+		_check((radar.get("last_blips") as Array).size() == 10, "10 habitat sul radar")
 		hud.call("_update_markers")
 		for child in hud.get_node("HudRoot").get_children():
 			if child is Label and (child as Label).visible and str((child as Label).text).contains(" km "):
@@ -2620,6 +2657,576 @@ func _test_suit_gauges() -> void:
 	dash.free()
 
 
+func _test_expanded_world_data() -> void:
+	var m := _model()
+	var w := WeatherSystemScript.new()
+	_check(w.load_from_file("res://data/venus_atmosphere.json") == OK, "celle meteo caricate")
+	_check(w.cells.size() == 9 and WeatherSystemScript.DEFAULT_CELLS.size() == 9, "9 celle meteo e DEFAULT_CELLS allineato")
+	var json_ids: Array = []
+	for c in w.cells:
+		json_ids.append(str(c["id"]))
+	for c in WeatherSystemScript.DEFAULT_CELLS:
+		_check(str(c["id"]) in json_ids, "DEFAULT_CELLS %s nel JSON" % c["id"])
+	for id in ["colonne_thermique_est", "colonne_thermique_nord_ouest", "vortex_meridional", "abime_oriental"]:
+		_check(id in json_ids, "nuova cella %s" % id)
+	# Nessuna cella copre il pad di un habitat.
+	for c in w.cells:
+		for h in m.habitats:
+			var cxz: Vector2 = c["pos_xz"] if c["pos_xz"] is Vector2 else Vector2(c["pos_xz"][0], c["pos_xz"][1])
+			var d := cxz.distance_to(h["pos_xz"] as Vector2)
+			var inside_alt := absf(float(h["alt_km"]) - float(c["alt_km"])) < float(c["height_km"]) * 0.5
+			_check(not (inside_alt and d < float(c["radius_m"]) + 20.0), "%s non copre il pad di %s" % [c["id"], h["id"]])
+	var eco := _ecosystem()
+	var W := EcosystemModelScript.KIND_WILD_FLOATER
+	var T := EcosystemModelScript.KIND_TRAWLER
+	_check(eco.organisms.size() == 44, "44 organismi (%d)" % eco.organisms.size())
+	_check(eco.count_kind(W, true) >= 7, "almeno 7 floater solitari (%d)" % eco.count_kind(W, true))
+	var flocks := 0
+	var herds := 0
+	for g in eco.groups:
+		if str(g["kind"]) == T:
+			herds += 1
+		else:
+			flocks += 1
+	_check(flocks >= 5 and herds >= 5, "almeno 5 branchi e 5 mandrie (%d, %d)" % [flocks, herds])
+	for o in eco.organisms:
+		var x := float((o["base_center"] as Vector3).x + (o["member_offset"] as Vector3).x)
+		_check(x >= EcosystemModelScript.CORRIDOR_X_MIN and x < EcosystemModelScript.CORRIDOR_X_MAX, "%s nel corridoio" % o["id"])
+	# Strati di vento di riserva: senza "layers" il vento segue comunque la quota.
+	var bare := EcosystemModelScript.new()
+	bare.load_from_dict({"ecosystem": {"solo_floaters": [{"id": "hi", "alt_km": 60.0, "pos_xz": [0.0, 0.0], "radius_m": 10.0}]}})
+	_approx(float(bare.organisms[0]["wind_speed_ms"]), 90.0, 0.001, "DEFAULT_LAYERS: 90 m/s a 60 km")
+	_check(EcosystemModelScript.DEFAULT_LAYERS.size() == 7, "DEFAULT_LAYERS con 7 strati")
+
+
+func _test_impact_shake_flash_unit() -> void:
+	var cam := ChaseCameraScript.new()
+	_approx(cam.get_impact_shake(), 0.0, 0.0, "camera ferma senza urti")
+	cam.add_impact_shake(1.0)
+	_approx(cam.get_impact_shake(), ChaseCameraScript.IMPACT_SHAKE_MAX, 0.0001, "picco 0.65 con severita' 1")
+	cam.add_impact_shake(0.2)
+	_approx(cam.get_impact_shake(), 0.65, 0.0001, "un colpo lieve non riduce la scossa in corso")
+	cam.add_impact_shake(NAN)
+	cam.add_impact_shake(-1.0)
+	_approx(cam.get_impact_shake(), 0.65, 0.0001, "severita' NaN o negativa ignorata")
+	cam._process(0.1)
+	_approx(cam.get_impact_shake(), 0.65 * exp(-6.5 * 0.1), 0.0001, "decadimento esponenziale")
+	for i in range(120):
+		cam._process(1.0 / 60.0)
+	_approx(cam.get_impact_shake(), 0.0, 0.0, "la scossa si esaurisce")
+	var cam2 := ChaseCameraScript.new()
+	cam2.add_impact_shake(5.0)
+	_approx(cam2.get_impact_shake(), 0.65, 0.0001, "severita' clampata a 1")
+	cam.free()
+	cam2.free()
+	var visor := VisorOverlayScript.new()
+	visor._build()
+	var data := {"state": 1, "suit_heat": 0.0, "oxygen": 100.0, "atmo": {"acid_intensity": 0.0}}
+	var before := VisorOverlayScript.compute_visor_state(data, 0.0)
+	visor.trigger_impact_flash(0.18)
+	_check(visor.get_impact_flash() > 0.3 and visor.overlay_rect.visible, "flash visibile anche per un contatto lieve (%.2f)" % visor.get_impact_flash())
+	visor.trigger_impact_flash(1.0)
+	_approx(visor.get_impact_flash(), VisorOverlayScript.IMPACT_FLASH_MAX, 0.0001, "flash massimo con severita' 1")
+	_approx(float(visor.shader_material.get_shader_parameter("flash_intensity")), 0.85, 0.0001, "flash inviato allo shader")
+	_check(VisorOverlayScript.compute_visor_state(data, 0.0) == before, "compute_visor_state invariato")
+	visor.update_from_telemetry(data, 0.1)
+	_check(visor.get_impact_flash() < 0.85 and visor.get_impact_flash() > 0.0, "il flash decade")
+	for i in range(120):
+		visor.update_from_telemetry(data, 1.0 / 60.0)
+	_check(visor.get_impact_flash() == 0.0 and not visor.overlay_rect.visible, "flash esaurito, visore pulito")
+	visor.trigger_impact_flash(NAN)
+	_check(visor.get_impact_flash() == 0.0, "flash NaN ignorato")
+	visor.free()
+
+
+func _test_wing_pitch_closure() -> void:
+	var P := PlayerControllerScript
+	_check(P.WING_PITCH_DIVE_FULL_DEG == -75.0 and P.WING_PITCH_OPEN_HIGH_DEG == 45.0 and P.WING_PITCH_CLIMB_FULL_DEG == 85.0, "soglie -75 / 45 / 85")
+	for p in [0.0, 10.0, 30.0, 45.0]:
+		_approx(P.pitch_wing_closure(p), 0.0, 0.0, "ali aperte a %.0f gradi" % p)
+	_check(P.pitch_wing_closure(-30.0) > 0.25 and P.pitch_wing_closure(-60.0) > 0.75, "picchiata: -30 > 0.25, -60 > 0.75")
+	for p in [-75.0, -80.0, -90.0]:
+		_approx(P.pitch_wing_closure(p), 1.0, 0.0001, "chiuse a %.0f gradi" % p)
+	_approx(P.pitch_wing_closure(65.0), 0.5, 0.0001, "meta' chiusura a +65 gradi")
+	for p in [85.0, 88.0, 90.0]:
+		_approx(P.pitch_wing_closure(p), 1.0, 0.0001, "chiuse a +%.0f gradi" % p)
+	for v in [NAN, INF, -INF]:
+		_approx(P.pitch_wing_closure(v), 0.0, 0.0, "valore non finito -> 0")
+	# Monotonia: crescente scendendo da 0 a -90 e salendo da 45 a 90; continua.
+	var prev := 0.0
+	for i in range(1, 91):
+		var c := P.pitch_wing_closure(-float(i))
+		_check(c >= prev - 1e-9 and c - prev < 0.05, "picchiata monotona e continua a -%d" % i)
+		prev = c
+	prev = 0.0
+	for i in range(46, 91):
+		var c := P.pitch_wing_closure(float(i))
+		_check(c >= prev - 1e-9 and c - prev < 0.06, "cabrata monotona e continua a +%d" % i)
+		prev = c
+
+
+func _test_wing_segment_rotations() -> void:
+	var P := PlayerControllerScript
+	var open_r := P.compute_wing_segment_rotations(1.0, 0.0, 0.0)
+	var open_l := P.compute_wing_segment_rotations(-1.0, 0.0, 0.0)
+	_check(open_r.size() == 3 and open_l.size() == 3, "3 porzioni alari")
+	_approx(open_l[0].y, 0.12, 1e-6, "ala sinistra aperta: WingSegment_0 a 0.12 rad")
+	_approx(open_r[0].y, -0.12, 1e-6, "ala destra aperta: freccia speculare")
+	for i in range(3):
+		var wave := sin(-float(i) * 0.45) * 0.05 * (0.5 + 0.5 * float(i))
+		_check(open_r[i].is_equal_approx(Vector3(float(P.WING_OPEN_TWIST[i]), -float(P.WING_OPEN_SWEEPS[i]), float(P.WING_OPEN_ARCH[i]) + wave)),
+			"porzione %d aperta: twist/freccia/arco (+onda)" % i)
+		var fold_r := P.compute_wing_segment_rotations(1.0, 1.0, 0.3)[i]
+		_check(fold_r.is_equal_approx(Vector3(float(P.WING_FOLD_TWIST[i]), -float(P.WING_FOLD_SWEEPS[i]), float(P.WING_FOLD_ARCH[i]))),
+			"porzione %d piegata (pallone/pad)" % i)
+		var dive_r := P.compute_wing_segment_rotations(1.0, 0.0, 1.0, 0.8, 1.3)[i]
+		_check(dive_r.is_equal_approx(Vector3(float(P.WING_DIVE_TWIST[i]), -float(P.WING_DIVE_SWEEPS[i]), float(P.WING_DIVE_ARCH[i]))),
+			"porzione %d in picchiata (senza onda ne' freccia da velocita')" % i)
+	# Simmetria e chiusura monotona verso dietro (mai in avanti) al crescere di pitch_closure.
+	for wave in [0.0, 1.1, 2.7]:
+		for k in range(11):
+			var c := float(k) / 10.0
+			var r := P.compute_wing_segment_rotations(1.0, 0.0, c, 0.5, wave)
+			var l := P.compute_wing_segment_rotations(-1.0, 0.0, c, 0.5, wave)
+			for i in range(3):
+				_check(l[i].is_equal_approx(Vector3(r[i].x, -r[i].y, -r[i].z)), "simmetria porzione %d (c %.1f)" % [i, c])
+				_check(-r[i].y > 0.0, "porzione %d sempre verso dietro (c %.1f)" % [i, c])
+	var prev: Array = [-INF, -INF, -INF]
+	for k in range(11):
+		var r := P.compute_wing_segment_rotations(1.0, 0.0, float(k) / 10.0, 0.3)
+		for i in range(3):
+			_check(-r[i].y >= float(prev[i]) - 1e-6, "freccia porzione %d monotona con la chiusura" % i)
+			prev[i] = -r[i].y
+	# Onda elastica: muove l'arco in volo, sparisce da chiuse.
+	var w1 := P.compute_wing_segment_rotations(1.0, 0.0, 0.0, 0.0, 0.0)
+	var w2 := P.compute_wing_segment_rotations(1.0, 0.0, 0.0, 0.0, 1.5)
+	_check(absf(w1[2].z - w2[2].z) > 0.01 and is_equal_approx(w1[0].y, w2[0].y), "onda elastica sull'arco, freccia invariata")
+	var bad := P.compute_wing_segment_rotations(NAN, NAN, INF, NAN, INF)
+	var finite := true
+	for v in bad:
+		finite = finite and (v as Vector3).is_finite()
+	_check(bad.size() == 3 and finite, "ingressi non finiti gestiti")
+
+
+func _test_wing_no_spoilers_scene() -> void:
+	var player := _scene.get_node_or_null("Player")
+	if player == null:
+		_check(false, "Player presente")
+		return
+	for wing_name in ["WingLeft", "WingRight"]:
+		var tip := player.find_child(wing_name, true, false).get_node_or_null("Primaries") as Node3D
+		if tip == null:
+			_check(false, "%s/Primaries presente" % wing_name)
+			continue
+		var names: Array = []
+		var boxes := 0
+		for c in tip.get_children():
+			names.append(str(c.name))
+			if c is MeshInstance3D and (c as MeshInstance3D).mesh is BoxMesh:
+				boxes += 1
+		names.sort()
+		var marker := "WingTipLeft" if wing_name == "WingLeft" else "WingTipRight"
+		_check(names == ["Feather_0", "Feather_1", "Feather_2", "Feather_3", "Feather_4", marker], "%s/Primaries: solo 5 penne e %s (%s)" % [wing_name, marker, names])
+		_check(boxes == 0, "%s: nessuno spoiler verticale" % wing_name)
+		for f in range(5):
+			var fm := tip.get_node_or_null("Feather_%d" % f) as MeshInstance3D
+			_check(fm != null and fm.mesh is PrismMesh, "%s Feather_%d e' un PrismMesh" % [wing_name, f])
+
+
+## Origine di ogni porzione (e di Primaries) = estremita' 3D della porzione precedente.
+func _wing_joint_gap(wing: Node3D) -> float:
+	var side: float = wing.get_meta("side", 1.0)
+	var spans: Array = wing.get_meta("spans", [])
+	var worst := 0.0
+	var expected := Vector3.ZERO
+	for i in range(spans.size()):
+		var seg := wing.get_node("WingSegment_%d" % i) as Node3D
+		worst = maxf(worst, seg.position.distance_to(expected))
+		expected = seg.position + seg.basis * Vector3(side * float(spans[i]) * 0.95, 0.0, 0.0)
+	worst = maxf(worst, (wing.get_node("Primaries") as Node3D).position.distance_to(expected))
+	return worst
+
+
+func _wing_pose_points(wing: Node3D, rig: Node3D) -> Array:
+	var pts: Array = []
+	for i in range(3):
+		pts.append(rig.global_transform.affine_inverse() * (wing.get_node("WingSegment_%d" % i) as Node3D).global_position)
+	var tip := wing.get_node("Primaries") as Node3D
+	pts.append(rig.global_transform.affine_inverse() * tip.global_position)
+	for f in range(5):
+		pts.append(rig.global_transform.affine_inverse() * (tip.get_node("Feather_%d" % f) as Node3D).global_position)
+	return pts
+
+
+func _test_wing_articulation_scene() -> void:
+	var player := _scene.get_node_or_null("Player") as Node3D
+	if player == null:
+		_check(false, "Player presente")
+		return
+	var rig := player.find_child("BodyRig", true, false) as Node3D
+	var wl := player.find_child("WingLeft", true, false) as Node3D
+	var wr := player.find_child("WingRight", true, false) as Node3D
+	if int(player.get("state")) != 0:
+		player.call("respawn")
+	player.call("launch")
+	player.set_physics_process(false)
+	var animator: Variant = player.get("animator")
+	for i in range(10):
+		animator.step(0.1)
+	player.set("last_pose", animator.step(0.0))
+	var configs := [["aperto", 0.0, false], ["picchiata -60", -60.0, false], ["cabrata +80", 80.0, false], ["pallone", 0.0, true]]
+	var open_seg0 := Vector3.ZERO
+	var open_tip_z := 0.0
+	for cfg in configs:
+		player.velocity = Vector3.ZERO
+		player.global_basis = Basis.from_euler(Vector3(deg_to_rad(float(cfg[1])), 0.0, 0.0))
+		player.set("balloon_active", bool(cfg[2]))
+		player.set("_wing_flex_phase", 0.9)
+		for i in range(90):
+			player.call("_update_visuals", 1.0 / 60.0)
+		var label: String = cfg[0]
+		var c := float(player.get("_pitch_wing_closure"))
+		var r := float(player.get("_balloon_retract"))
+		if label == "aperto":
+			_check(c == 0.0 and r == 0.0, "aperto: nessuna chiusura")
+			open_seg0 = (wr.get_node("WingSegment_0") as Node3D).rotation
+			open_tip_z = (wr.get_node("Primaries") as Node3D).position.z
+		elif label == "pallone":
+			_approx(r, 1.0, 0.0001, "pallone: ali completamente retratte")
+		else:
+			_check(c > 0.75, "%s: chiusura col beccheggio (%.2f)" % [label, c])
+		for w in [wl, wr]:
+			_check(_wing_joint_gap(w) < 0.001, "%s %s: giunzioni unite (%.5f m)" % [label, w.name, _wing_joint_gap(w)])
+			for i in range(3):
+				var rot := (w.get_node("WingSegment_%d" % i) as Node3D).rotation
+				_check(absf(rot.z) > 0.005 or absf(rot.x) > 0.005, "%s %s porzione %d: flessione 3D (%s)" % [label, w.name, i, rot])
+		# Simmetria: punti dell'ala sinistra = specchio su X di quelli dell'ala destra (riferimento BodyRig).
+		var pl := _wing_pose_points(wl, rig)
+		var pr := _wing_pose_points(wr, rig)
+		var asym := 0.0
+		for k in range(pl.size()):
+			asym = maxf(asym, (pl[k] as Vector3).distance_to(Vector3(-(pr[k] as Vector3).x, (pr[k] as Vector3).y, (pr[k] as Vector3).z)))
+		_check(asym < 0.001, "%s: ali simmetriche su X, Y, Z (scarto %.5f m)" % [label, asym])
+		# In chiusura la punta va indietro rispetto all'ala aperta.
+		if label != "aperto":
+			var tip_r := wr.get_node("Primaries") as Node3D
+			_check(tip_r.position.z > open_tip_z + 0.2, "%s: punta raccolta verso dietro (z %.2f > %.2f)" % [label, tip_r.position.z, open_tip_z])
+	_approx(open_seg0.y, -0.12, 0.01, "aperto: freccia di spalla 0.12 rad")
+	_check(open_seg0.z > 0.1, "aperto: spalla sollevata ad arco (%.2f)" % open_seg0.z)
+	player.set("balloon_active", false)
+	player.global_basis = Basis.IDENTITY
+	player.set_physics_process(true)
+	player.call("respawn")
+
+
+func _test_wing_balloon_retract_scene() -> void:
+	var player := _scene.get_node_or_null("Player") as Node3D
+	if player == null:
+		_check(false, "Player presente")
+		return
+	var wc := player.get_node_or_null("WingCollider") as CollisionShape3D
+	var wr := player.find_child("WingRight", true, false) as Node3D
+	if int(player.get("state")) != 0:
+		player.call("respawn")
+	player.call("launch")
+	player.set_physics_process(false)
+	var animator: Variant = player.get("animator")
+	for i in range(10):
+		animator.step(0.1)
+	player.set("last_pose", animator.step(0.0))
+	player.velocity = Vector3.ZERO
+	player.global_basis = Basis.IDENTITY
+	var suit: Variant = player.get("suit")
+	suit.reset()
+	_check(not wc.disabled, "ali aperte in volo: WingCollider attivo")
+	player.call("_toggle_balloon")
+	_check(bool(player.get("balloon_active")) and wc.disabled, "pallone aperto: WingCollider disattivo")
+	var prev := float(player.get("_balloon_retract"))
+	var rising := true
+	for i in range(20):
+		player.call("_update_visuals", 1.0 / 60.0)
+		var r := float(player.get("_balloon_retract"))
+		rising = rising and r >= prev
+		prev = r
+	_check(rising and prev > 0.5 and prev < 1.0, "ritrazione graduale in sincronia col pallone (%.2f)" % prev)
+	for i in range(60):
+		player.call("_update_visuals", 1.0 / 60.0)
+	_approx(float(player.get("_balloon_retract")), 1.0, 0.0001, "ali retratte del tutto")
+	var seg1 := wr.get_node("WingSegment_1") as Node3D
+	_check(seg1.rotation.is_equal_approx(Vector3(PlayerControllerScript.WING_FOLD_TWIST[1], -PlayerControllerScript.WING_FOLD_SWEEPS[1], PlayerControllerScript.WING_FOLD_ARCH[1])),
+		"porzione centrale nella piega compatta (%s)" % seg1.rotation)
+	player.call("_toggle_balloon")
+	_check(not bool(player.get("balloon_active")) and not wc.disabled, "pallone chiuso in volo: WingCollider di nuovo attivo")
+	prev = float(player.get("_balloon_retract"))
+	var falling := true
+	for i in range(90):
+		player.call("_update_visuals", 1.0 / 60.0)
+		var r := float(player.get("_balloon_retract"))
+		falling = falling and r <= prev
+		prev = r
+	_check(falling and prev == 0.0, "ali riaperte automaticamente")
+	_approx((wr.get_node("WingSegment_0") as Node3D).rotation.y, -0.12, 0.01, "assetto di volo ripristinato")
+	player.set_physics_process(true)
+	player.call("respawn")
+
+
+func _primary_dir(side: float, f: int) -> Vector3:
+	return Basis.from_euler(PlayerControllerScript.primary_feather_rotation(side, f)) * Vector3.UP
+
+
+func _test_primary_feathers_unit() -> void:
+	var P := PlayerControllerScript
+	_check(P.PRIMARY_COUNT == 5 and is_equal_approx(P.PRIMARY_FAN_BASE, 0.35) and is_equal_approx(P.PRIMARY_FAN_STEP, 0.16),
+		"costanti del ventaglio")
+	for side: float in [-1.0, 1.0]:
+		var prev_z := -INF
+		for f in range(P.PRIMARY_COUNT):
+			var d := _primary_dir(side, f)
+			_check(signf(d.x) == side and absf(d.x) > 0.5, "penna %d lato %+.0f in fuori (%s)" % [f, side, d])
+			_check(d.z > 0.3, "penna %d lato %+.0f all'indietro (%s)" % [f, side, d])
+			_check(absf(d.y) < 0.01, "penna %d lato %+.0f nel piano alare" % [f, side])
+			_check(d.z > prev_z, "ventaglio che si apre verso dietro (penna %d)" % f)
+			prev_z = d.z
+	for f in range(P.PRIMARY_COUNT):
+		var r := _primary_dir(1.0, f)
+		var l := _primary_dir(-1.0, f)
+		_check(l.is_equal_approx(Vector3(-r.x, r.y, r.z)) and l.distance_to(Vector3(-r.x, r.y, r.z)) < 1e-4,
+			"penna %d simmetrica" % f)
+
+
+func _test_primary_feathers_scene() -> void:
+	var player := _scene.get_node_or_null("Player") as Node3D
+	if player == null:
+		_check(false, "Player presente")
+		return
+	for wing_name in ["WingLeft", "WingRight"]:
+		var wing := player.find_child(wing_name, true, false) as Node3D
+		var tip := wing.get_node_or_null("Primaries") as Node3D if wing != null else null
+		if tip == null:
+			_check(false, "%s/Primaries presente" % wing_name)
+			continue
+		var side := float(wing.get_meta("side", 1.0))
+		var last := Vector3(side * cos(0.42), 0.0, sin(0.42))
+		_check(tip.get_node_or_null("WingTip%s" % ("Right" if side > 0.0 else "Left")) != null, "%s marker della punta" % wing_name)
+		var n := 0
+		for f in range(5):
+			var feather := tip.get_node_or_null("Feather_%d" % f) as MeshInstance3D
+			if feather == null:
+				_check(false, "%s Feather_%d presente" % [wing_name, f])
+				continue
+			n += 1
+			# Ali aperte (fold = 0): Primaries non ruotata, riferimento = nodo ala.
+			var d := (feather.transform.basis * Vector3.UP).normalized()
+			_check(d.dot(last) > 0.6 and d.z > 0.0, "%s Feather_%d segue la freccia (dot %.2f, z %.2f)" % [wing_name, f, d.dot(last), d.z])
+		_check(n == 5, "%s con 5 penne" % wing_name)
+
+
+func _mesh_materials(root: Node) -> Array:
+	var out: Array = []
+	for n in root.find_children("*", "MeshInstance3D", true, false):
+		var mat := (n as MeshInstance3D).material_override as BaseMaterial3D
+		if mat != null:
+			out.append([n, mat])
+	return out
+
+
+func _test_opaque_organisms_scene() -> void:
+	var eco := _scene.get_node_or_null("Ecosystem")
+	var habitats := _scene.get_node_or_null("Habitats")
+	if eco == null or habitats == null:
+		_check(false, "Ecosystem e Habitats presenti")
+		return
+	_check(eco.get_child_count() == 44, "44 organismi in scena (%d)" % eco.get_child_count())
+	var n_float := 0
+	var n_trawl := 0
+	for org: Node3D in eco.get_children():
+		var alpha := 0
+		for pair in _mesh_materials(org):
+			if (pair[1] as BaseMaterial3D).transparency == BaseMaterial3D.TRANSPARENCY_ALPHA:
+				alpha += 1
+		_check(alpha == 0, "%s: nessuna mesh in TRANSPARENCY_ALPHA (%d)" % [org.name, alpha])
+		var dome := org.get_node_or_null("Dome") as MeshInstance3D
+		_check(dome != null and (dome.material_override as BaseMaterial3D).transparency == BaseMaterial3D.TRANSPARENCY_DISABLED,
+			"%s: cupola opaca" % org.name)
+		var top := dome.get_aabb().end.y if dome != null else 0.0
+		_approx(top, float(org.get("crown_top_y")), 0.01, "%s: sommita' della cupola a crown_top_y" % org.name)
+		var bodies: Array = []
+		var sacs: Array = org.get("_sacs")
+		bodies.append_array(sacs)
+		if str(org.get("organism_kind")) == EcosystemModelScript.KIND_TRAWLER:
+			n_trawl += 1
+			for i in range(3):
+				bodies.append(org.get_node_or_null("HullBulge_%d" % i))
+			_check(sacs.size() == FloatingOrganismScript.TRAWLER_LOBE_COUNT, "%s: 4 lobi laterali" % org.name)
+			var gondola := org.get_node_or_null("Gondola") as Node3D
+			_check(gondola != null and gondola.position.y < -float(org.get("crown_top_y")), "%s: gondola sotto il ventre" % org.name)
+			var ports := 0
+			if gondola != null:
+				for c in gondola.get_children():
+					if str(c.name).begins_with("Porthole_"):
+						var pm := (c as MeshInstance3D).material_override as BaseMaterial3D
+						if pm.emission_enabled and is_equal_approx(pm.emission_energy_multiplier, 2.2) and pm.emission.is_equal_approx(Color(1.0, 0.78, 0.36)):
+							ports += 1
+			_check(ports >= 6, "%s: oblo' caldi emissivi (%d)" % [org.name, ports])
+			var nets := 0
+			for c in org.get_children():
+				if str(c.name).begins_with("TrawlNet_"):
+					nets += 1
+			_check(nets == 6, "%s: 6 reti da strascico" % org.name)
+			_check(org.get_node_or_null("CrownRing") != null and org.get_node_or_null("TailFin") != null, "%s: CrownRing e pinna di coda" % org.name)
+			_check(org.get_node_or_null("CopperTank_0") != null and org.get_node_or_null("CopperTank_1") != null, "%s: 2 cisterne di rame" % org.name)
+		else:
+			n_float += 1
+			bodies.append(org.get_node_or_null("BellSkirt"))
+			var lobes := 0
+			for sac: Node3D in sacs:
+				if str(sac.name).begins_with("MarginLobe_"):
+					lobes += 1
+					_check(Vector2(sac.position.x, sac.position.z).length() > float(org.get("radius_m")) * 0.7, "%s: lobo sul bordo della campana" % org.name)
+			_check(lobes >= 6 and lobes <= 8, "%s: corona di 6..8 lobi (%d)" % [org.name, lobes])
+			_check(org.get_node_or_null("CoreSac") != null, "%s: sacco viscerale" % org.name)
+			var two_seg := 0
+			for c in org.get_children():
+				if str(c.name).begins_with("Tentacle_") and c.get_node_or_null("Knee") != null:
+					two_seg += 1
+			_check(two_seg >= 4, "%s: tentacoli bi-segmentati (%d)" % [org.name, two_seg])
+		for b in bodies:
+			var mi := b as MeshInstance3D
+			_check(mi != null and (mi.material_override as BaseMaterial3D).transparency == BaseMaterial3D.TRANSPARENCY_DISABLED,
+				"%s: massa portante opaca (%s)" % [org.name, mi.name if mi != null else "?"])
+	_check(n_float >= 28 and n_trawl == 16, "28 floaters e 16 trawlers (%d, %d)" % [n_float, n_trawl])
+	# Habitat: le sacche traslucide scrivono nel depth buffer (nessun TRANSPARENCY_ALPHA puro).
+	for st: Node3D in habitats.get_children():
+		if str(st.get("style")) != "bio_trawler":
+			continue
+		var alpha := 0
+		var prepass := 0
+		for pair in _mesh_materials(st):
+			var t := (pair[1] as BaseMaterial3D).transparency
+			alpha += 1 if t == BaseMaterial3D.TRANSPARENCY_ALPHA else 0
+			prepass += 1 if t == BaseMaterial3D.TRANSPARENCY_ALPHA_DEPTH_PRE_PASS else 0
+		_check(alpha == 0, "%s: nessun TRANSPARENCY_ALPHA (%d)" % [st.name, alpha])
+		if str(st.get("style")) == "bio_trawler":
+			_check(prepass > 0, "%s: sacche traslucide con depth pre-pass (%d)" % [st.name, prepass])
+	var cam := _scene.get_node_or_null("ChaseCamera") as Camera3D
+	_check(cam != null and cam.far >= 6000.0, "camera visibile fino a 6000 m")
+
+
+func _body_xform(body: CollisionObject3D) -> Transform3D:
+	return PhysicsServer3D.body_get_state(body.get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM)
+
+
+func _test_physics_sync_scene() -> void:
+	var eco := _scene.get_node_or_null("Ecosystem")
+	var habitats := _scene.get_node_or_null("Habitats")
+	if eco == null or habitats == null:
+		_check(false, "Ecosystem e Habitats presenti")
+		return
+	var org := eco.get_child(0) as Node3D
+	org.call("_process", 0.5)
+	for nm in ["HullBody", "CrownBody"]:
+		var body := org.get_node_or_null(nm) as StaticBody3D
+		_check(body != null and _body_xform(body).origin.is_equal_approx(body.global_transform.origin)
+			and body.global_position.is_equal_approx(org.global_position), "%s/%s sincronizzato subito col physics server" % [org.name, nm])
+	var st := habitats.get_child(0) as Node3D
+	st.call("_process", 0.7)
+	for nm in ["HullBody", "PadBody"]:
+		var body := st.get_node_or_null(nm) as StaticBody3D
+		_check(body != null and _body_xform(body).is_equal_approx(body.global_transform), "%s/%s sincronizzato subito col physics server" % [st.name, nm])
+
+
+func _test_wing_collider_scene() -> void:
+	var player := _scene.get_node_or_null("Player") as CharacterBody3D
+	if player == null:
+		_check(false, "Player presente")
+		return
+	var wc := player.get_node_or_null("WingCollider") as CollisionShape3D
+	_check(wc != null, "WingCollider presente")
+	if wc == null:
+		return
+	var cap := wc.shape as CapsuleShape3D
+	_check(cap != null and is_equal_approx(cap.radius, 0.42) and is_equal_approx(cap.height, 5.4), "capsula 0.42 x 5.4")
+	_check(wc.scale == Vector3.ONE and _all_unscaled(player), "collider del pilota non scalati")
+	_check(wc.position.is_equal_approx(Vector3(0.0, 0.25, 0.15)) and is_equal_approx(wc.rotation.z, PI * 0.5), "capsula orizzontale lungo X")
+	_check((wc.global_transform.basis * Vector3.UP).normalized().dot(player.global_transform.basis.x.normalized()) > 0.99 or
+		(wc.global_transform.basis * Vector3.UP).normalized().dot(player.global_transform.basis.x.normalized()) < -0.99, "asse della capsula lungo l'apertura alare")
+	# Attraccato/morto: disattivo. In volo: attivo.
+	if int(player.get("state")) == 2:
+		player.call("respawn")
+	if int(player.get("state")) == 1:
+		player.call("respawn")
+	_check(int(player.get("state")) == 0 and wc.disabled, "WingCollider disattivo da attraccato")
+	player.call("launch")
+	_check(int(player.get("state")) == 1 and not wc.disabled, "WingCollider attivo in volo")
+	player.call("_die", SuitSystemsScript.Status.IMPACT)
+	_check(wc.disabled, "WingCollider disattivo da morto")
+	player.call("respawn")
+	player.call("launch")
+	# Contatto laterale: un palo a 2.3 m di lato manca il busto (sfera 1.2 m) ma non l'ala.
+	var pole := StaticBody3D.new()
+	pole.name = "TestPole"
+	var ps := CollisionShape3D.new()
+	var pbox := BoxShape3D.new()
+	pbox.size = Vector3(0.4, 30.0, 0.4)
+	ps.shape = pbox
+	pole.add_child(ps)
+	_scene.add_child(pole)
+	var captured: Array = []
+	var cb := func(sp: float, sev: float, nm: String) -> void: captured.append([sp, sev, nm])
+	player.connect("collided", cb)
+	var suit: Variant = player.get("suit")
+	var origin := Vector3(6000.0, 1500.0, 6000.0)
+	var results: Array = []
+	for enabled in [true, false]:
+		suit.reset()
+		captured.clear()
+		player.global_transform = Transform3D(Basis.IDENTITY, origin)
+		player.force_update_transform()
+		pole.global_position = origin + Vector3(2.3, 0.0, -5.0)
+		pole.force_update_transform()
+		wc.disabled = not enabled
+		player.set("_impact_cooldown", 0.0)
+		var hit := false
+		for i in range(1200):
+			var pre := Vector3(0.0, 0.0, -4.0)
+			player.velocity = pre
+			player.move_and_slide()
+			if player.get_slide_collision_count() > 0:
+				hit = true
+				player.call("_resolve_collisions", pre)
+				break
+		results.append([hit, player.velocity, captured.duplicate(), float(suit.acid_wear)])
+	wc.disabled = int(player.get("state")) != 1
+	player.disconnect("collided", cb)
+	pole.queue_free()
+	var on: Array = results[0]
+	var off: Array = results[1]
+	_check(bool(on[0]), "l'ala tocca il palo laterale")
+	_check(not bool(off[0]), "senza WingCollider il busto passa accanto al palo")
+	_check((on[1] as Vector3).z > 0.0, "rimbalzo all'indietro dopo il contatto alare (vz %.2f)" % (on[1] as Vector3).z)
+	var cap_events: Array = on[2]
+	_check(cap_events.size() == 1 and is_equal_approx(float(cap_events[0][1]), PlayerControllerScript.CONTACT_FEEDBACK_SEVERITY)
+		and float(cap_events[0][0]) >= 2.5 and float(cap_events[0][0]) < 6.0, "contatto lieve: collided con severita' 0.18 (%s)" % [cap_events])
+	_approx(float(on[3]), 0.0, 0.0001, "contatto lieve senza danni alla tuta")
+	_check(SuitSystemsScript.IMPACT_SAFE_SPEED_MS == 6.0 and PlayerControllerScript.CONTACT_FEEDBACK_SPEED_MS == 2.5, "soglie 2.5 / 6.0 m/s")
+	player.call("respawn")
+
+
+func _test_collided_wiring_scene() -> void:
+	var player := _scene.get_node_or_null("Player")
+	var cam := _scene.get_node_or_null("ChaseCamera")
+	var hud := _scene.get_node_or_null("HUD")
+	var visor: Variant = hud.get("visor_overlay") if hud != null else null
+	if player == null or cam == null or not (visor is Object):
+		_check(false, "Player, ChaseCamera e VisorOverlay presenti")
+		return
+	var audio := _scene.get_node_or_null("ProceduralAudio")
+	player.emit_signal("collided", 3.0, 0.18, "Test")
+	_check(float(cam.call("get_impact_shake")) > 0.1, "player.collided -> scossa della camera")
+	_check(float((visor as Object).call("get_impact_flash")) > 0.2, "player.collided -> flash del visore")
+	_check(audio != null and bool(audio.call("is_impact_active")), "player.collided -> colpo audio")
+
+
 func _test_collision_rebound() -> void:
 	var P := PlayerControllerScript
 	var n := Vector3(0.0, 0.0, 1.0)
@@ -2804,7 +3411,7 @@ func _test_hull_colliders_scene() -> void:
 		var aabbs := _local_shape_aabbs(org, hull)
 		var expected := 2
 		if str(org.get("organism_kind")) == EcosystemModelScript.KIND_TRAWLER:
-			expected += 3 if float(org.get("radius_m")) >= 13.0 else 2
+			expected += FloatingOrganismScript.TRAWLER_LOBE_COUNT + 2   # lobi + gondola + capsula
 		_check(aabbs.size() == expected, "%s: %d forme (%d)" % [org.name, expected, aabbs.size()])
 		var top_max := -INF
 		for box in aabbs:
@@ -2942,7 +3549,7 @@ func _test_hud_discreet_markers() -> void:
 		hud.call("cycle_target")
 	hud.call("_update_markers")
 	var markers: Array = hud.get("_markers")
-	_check(markers.size() == 4, "4 marker habitat")
+	_check(markers.size() == 10, "10 marker habitat")
 	var dash := root_ctrl.get_node("CockpitDashboard") as Control
 	var radar := root_ctrl.get_node("RadarMinimap") as Control
 	var bounds := root_ctrl.get_viewport_rect()

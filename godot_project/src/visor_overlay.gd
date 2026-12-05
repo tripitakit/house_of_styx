@@ -14,6 +14,9 @@ const ACID_SPAN: float = 0.55
 const HEAT_PULSE_SPEED: float = 6.0
 const STATE_DOCKED: int = 0
 const STATE_FLYING: int = 1
+## Lampo d'urto sul visore: picco massimo e decadimento esponenziale (1/s).
+const IMPACT_FLASH_MAX: float = 0.85
+const IMPACT_FLASH_DECAY: float = 5.0
 
 var overlay_rect: ColorRect
 var shader_material: ShaderMaterial
@@ -25,6 +28,8 @@ var last_state: Dictionary = {
 }
 
 var _time: float = 0.0
+## Lampo d'urto corrente: si somma al lampo dei fulmini senza toccare compute_visor_state().
+var _impact_flash: float = 0.0
 
 
 func _ready() -> void:
@@ -49,6 +54,9 @@ func _build() -> void:
 func update_from_telemetry(data: Dictionary, delta: float) -> void:
 	if not (is_nan(delta) or is_inf(delta)) and delta > 0.0:
 		_time += delta
+		_impact_flash *= exp(-IMPACT_FLASH_DECAY * delta)
+		if _impact_flash < 0.002:
+			_impact_flash = 0.0
 	last_state = compute_visor_state(data, _time)
 	_apply_state()
 
@@ -79,13 +87,27 @@ static func compute_visor_state(data: Dictionary, time_s: float) -> Dictionary:
 	}
 
 
+## Picco breve sul visore per un urto: severita' [0, 1].
+func trigger_impact_flash(severity: float) -> void:
+	if is_nan(severity) or is_inf(severity) or severity <= 0.0:
+		return
+	_impact_flash = maxf(_impact_flash, IMPACT_FLASH_MAX * clampf(0.35 + 0.65 * severity, 0.0, 1.0))
+	_apply_state()
+
+
+func get_impact_flash() -> float:
+	return _impact_flash
+
+
 func _apply_state() -> void:
 	if shader_material == null:
 		return
 	for key in last_state.keys():
 		shader_material.set_shader_parameter(key, float(last_state[key]))
+	shader_material.set_shader_parameter("flash_intensity",
+		clampf(maxf(float(last_state.get("flash_intensity", 0.0)), _impact_flash), 0.0, 1.0))
 	shader_material.set_shader_parameter("time_s", _time)
-	var active := false
+	var active := _impact_flash > 0.0
 	for key in last_state.keys():
 		active = active or float(last_state[key]) > 0.0
 	overlay_rect.visible = active

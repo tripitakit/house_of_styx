@@ -1,10 +1,11 @@
 APPROVED
 
-## Verifica QA Indipendente
-- `pytest -v tests/python/test_godot_project.py`: **328 passed, 0 failed, 0 skipped** (in 9.40 s, incluse verifiche su assenza di asset binari esterni, `test_godot_headless_runner` e `test_godot_main_scene_runs_without_errors`).
-- `godot --headless --path godot_project --script res://tests/test_runner.gd`: **exit code 0 — 3234 passati, 0 falliti**, zero `SCRIPT ERROR` / `Parse Error` / `ERROR:` / warning di scala fisica.
+## Riepilogo QA Indipendente
+- `pytest -v tests/python/test_godot_project.py`: **348 passed** in 18.31s (0 failed, 0 skipped; include `test_godot_headless_runner` e `test_godot_main_scene_runs_without_errors`).
+- `godot --headless --path godot_project --script res://tests/test_runner.gd`: **6039 passati, 0 falliti** (inclusi `wing_pitch_closure_curve`, `wing_segment_rotations`, `wing_no_vertical_spoilers`, `wing_3d_articulation_in_scene`, `wing_balloon_retract_in_scene` e tutta la suite precedente), senza errori di script o runtime.
 
-## Conformita' a SPEC.md
-- **Quadranti Tuta Integrati (`cockpit_dashboard.gd`):** rimossi `_draw_suit_bars` e `_draw_bar`; introdotta la sotto-plancia incassata rivettata (`SUIT_PANEL_RECT`) con i 4 quadranti circolari ad arco (`ENERGIA`, `OSSIGENO` con arco dorato `BALLOON_GOLD` e tacca `16%`, `CALORE TUTA` con tacca `50%`, `USURA ACIDO`) e targa inferiore `BALLOON_PLAQUE_RECT`, senza alcuna sovrapposizione in `320x484 px`.
-- **Collider Strutturali 3D (`habitat_station.gd`, `floating_organism.gd`):** `HullBody` (`StaticBody3D` con primitive `CollisionShape3D` non scalate, `scale == Vector3.ONE`) presente su tutti e 4 gli stili di habitat e su tutti i `FloatingOrganism`, mantenendo completamente libero lo spazio d'atterraggio sopra pad e corone.
-- **Fisica d'Impatto, Danno Tuta e Audio (`player_controller.gd`, `suit_systems.gd`, `procedural_audio.gd`, `hud_controller.gd`, `main.gd`):** attracco morbido valutato prima degli urti, rimbalzo elastico/plastico con attenuazione del `35%` sulle membrane biologiche (`compute_collision_rebound`), danno progressivo e morte `Status.IMPACT` (`>= 38 m/s`) con schermata Game Over dedicata e colpo sordo sintetizzato nel casco (`trigger_impact`).
+## Verifica Conformità `.agent-sync/SPEC.md`
+1. **Rimozione spoiler verticali:** in `godot_project/src/player_controller.gd` (`_build_wing()`), rimosso il box verticale in rame da `Primaries`; entrambi i nodi `WingLeft/Primaries` e `WingRight/Primaries` contengono solo `Feather_0..4` (`PrismMesh`) e `WingTipLeft`/`WingTipRight`.
+2. **Ritrazione automatica con il pallone:** `_update_visuals()` e `_apply_pose()` ritraggono progressivamente le ali (`_balloon_retract` verso `1.0` a `BALLOON_WING_RETRACT_RATE = 2.2`) all'apertura del pallone e le riaprono automaticamente alla chiusura; `_sync_wing_collider()` disattiva `_wing_collider` quando `balloon_active` e' attivo (e lo riattiva alla chiusura in volo).
+3. **Curva completa del beccheggio (`pitch_wing_closure`):** aperta a `0.0` in `[0°, +45°]`, chiusura graduale verso dietro sotto `0°` fino a `-75°..-90°` e oltre `+45°` avvicinandosi a `+85°..+90°`, con riapertura continua risalendo a `0°..+45°` o ridiscendendo sotto `+45°`; ingressi `NaN`/`INF` gestiti a `0.0`.
+4. **Cinematica 3D naturale sulle 3 giunzioni:** `compute_wing_segment_rotations()` e `_apply_wing_pose()` concatenano i 3 segmenti `WingSegment_0..2` e `Primaries` via `pos += seg.basis * Vector3(side * float(spans[i]) * 0.95, 0.0, 0.0)` con arco da uccello aperto, onda elastica progressiva, chiusura a falco in picchiata/cabrata ripida, piega dorsale compatta per pallone/pad e simmetria perfetta sinistra/destra verificata in scena.
