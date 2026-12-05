@@ -9,6 +9,10 @@ L'ambientazione si ispira al romanzo *The House of Styx*.
 
 Grafica, audio e animazioni sono tutti procedurali: il progetto non usa asset esterni.
 
+![In volo verso Causapscal-des-Vents, a 61.8 km di quota](docs/screenshots/volo_causapscal_des_vents.png)
+
+*In volo verso Causapscal-des-Vents, l'aerostato amministrativo a 61.5 km (screenshot della versione alpha).*
+
 ## Cosa c'è
 
 - **Atmosfera:** profilo realistico (VIRA) con temperatura, pressione, densità, vento di super-rotazione e pioggia acida.
