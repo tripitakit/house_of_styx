@@ -101,6 +101,9 @@ func _initialize() -> void:
 	_run("thunder_synthesis_near_vs_far", _test_thunder_synthesis)
 	_run("thunder_delay_by_distance", _test_thunder_delay)
 	_run("calm_band_factor", _test_calm_band_factor)
+	_run("throttle_keys_and_boost", _test_throttle_keys)
+	_run("doubled_drafts", _test_doubled_drafts)
+	_run("flight_gauges_integrated", _test_flight_gauges_integrated)
 
 	var packed: PackedScene = load(MAIN_SCENE_PATH)
 	_current = "main_scene_loads"
@@ -153,6 +156,8 @@ func _process(_delta: float) -> bool:
 		_run("physics_bodies_synced", _test_physics_sync_scene)
 		_run("wing_collider_lateral_contact", _test_wing_collider_scene)
 		_run("collided_feedback_wiring", _test_collided_wiring_scene)
+		_run("drafts_doubled_in_scene", _test_drafts_scene)
+		_run("throttle_in_scene", _test_throttle_scene)
 		_finish()
 		return true
 	return false
@@ -2608,20 +2613,20 @@ func _test_suit_gauges() -> void:
 		labels.append(sp["label"])
 	_check(ids == ["energy", "oxygen", "suit_heat", "acid_wear"], "ordine dei quadranti")
 	_check(labels == ["ENERGY", "OXYGEN", "SUIT HEAT", "ACID WEAR"], "etichette dei quadranti")
-	var centers := [Vector2(84, 332), Vector2(236, 332), Vector2(84, 414), Vector2(236, 414)]
+	var centers := [Vector2(84, 339), Vector2(236, 339), Vector2(84, 410), Vector2(236, 410)]
 	var panel := Rect2(Vector2.ZERO, D.DASHBOARD_SIZE)
 	var rects: Array[Rect2] = []
 	for i in range(4):
 		var sp: Dictionary = specs[i]
-		_check(sp["center"] == centers[i] and float(sp["radius"]) == 31.0, "%s: centro e raggio" % sp["id"])
+		_check(sp["center"] == centers[i] and float(sp["radius"]) == 28.0, "%s: centro e raggio" % sp["id"])
 		var r: Rect2 = D.suit_dial_rect(sp["center"], sp["radius"])
 		rects.append(r)
 		_check(panel.encloses(r), "%s dentro il cruscotto" % sp["id"])
 		_check(D.SUIT_PANEL_RECT.encloses(r), "%s dentro la sotto-plancia" % sp["id"])
-		_check(r.position.y > 286.0, "%s sotto la fascia centrale" % sp["id"])
+		_check(r.position.y > 302.0, "%s sotto la fascia centrale" % sp["id"])
 		_check(not r.intersects(D.BALLOON_PLAQUE_RECT), "%s non copre la targa del pallone" % sp["id"])
 		# Valore ed etichetta nella bocca inferiore dell'arco, sopra la targa.
-		_check(Vector2(sp["center"]).y + 31.0 < D.BALLOON_PLAQUE_RECT.position.y, "%s: testi sopra la targa" % sp["id"])
+		_check(Vector2(sp["center"]).y + 29.0 < D.BALLOON_PLAQUE_RECT.position.y, "%s: testi sopra la targa" % sp["id"])
 	for a in range(4):
 		for b in range(a + 1, 4):
 			_check(not rects[a].intersects(rects[b]), "quadranti %d e %d separati" % [a, b])
@@ -3748,6 +3753,8 @@ func _test_lightning_thresholds() -> void:
 	var w := _weather()
 	var vortex := _cell(w, "styx_maelstrom")
 	var center := WeatherSystemScript.cell_world_center(vortex)
+	# Cella isolata: le correnti raddoppiate vicine (portata 2.5 x raggio) non devono contribuire.
+	w.cells = [vortex]
 	var full := w.lightning_rate_at(center, float(vortex["alt_km"]), 1.0)
 	_approx(full, W.BASE_LIGHTNING_RATE + float(vortex["lightning_rate"]) * W.LIGHTNING_CELL_RATE_SCALE, 0.0001, "tasso al centro cella scalato del 35%")
 
@@ -4024,3 +4031,186 @@ func _test_calm_band_visuals() -> void:
 	# Ripristino per la quota reale del pilota.
 	var alt: float = player.call("get_altitude_km")
 	visuals.call("update_for_altitude", alt, model.sample(alt), Vector3.ZERO)
+
+
+func _key(keycode: int, physical: int = 0, unicode: int = 0) -> InputEventKey:
+	var k := InputEventKey.new()
+	k.keycode = keycode as Key
+	k.physical_keycode = physical as Key
+	k.unicode = unicode
+	k.pressed = true
+	return k
+
+
+func _test_throttle_keys() -> void:
+	var P := PlayerControllerScript
+	var tops := [KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7, KEY_8, KEY_9]
+	var pads := [KEY_KP_1, KEY_KP_2, KEY_KP_3, KEY_KP_4, KEY_KP_5, KEY_KP_6, KEY_KP_7, KEY_KP_8, KEY_KP_9]
+	for i in range(9):
+		var want := float(i + 1) * 0.1
+		_approx(P.throttle_preset_from_key(tops[i]), want, 0.0001, "tasto %d -> %.1f" % [i + 1, want])
+		_approx(P.throttle_preset_from_key(pads[i]), want, 0.0001, "tastierino %d -> %.1f" % [i + 1, want])
+		_approx(P.throttle_preset_from_key(0, tops[i]), want, 0.0001, "physical %d -> %.1f" % [i + 1, want])
+	_approx(P.throttle_preset_from_key(KEY_0), 1.0, 0.0, "tasto 0 -> 100%")
+	_approx(P.throttle_preset_from_key(KEY_KP_0), 1.0, 0.0, "tastierino 0 -> 100%")
+	_approx(P.throttle_preset_from_key(KEY_BACKSLASH), 0.0, 0.0, "KEY_BACKSLASH -> spento")
+	_approx(P.throttle_preset_from_key(0, KEY_BACKSLASH), 0.0, 0.0, "physical BACKSLASH -> spento")
+	_approx(P.throttle_preset_from_key(KEY_NONE, KEY_QUOTELEFT, 92), 0.0, 0.0, "layout italiano: unicode 92 -> spento")
+	for other in [KEY_A, KEY_W, KEY_SHIFT, KEY_SPACE, KEY_TAB, KEY_ESCAPE, KEY_B, KEY_KP_ADD]:
+		_approx(P.throttle_preset_from_key(other), -1.0, 0.0, "tasto %d ignorato" % other)
+	# Shift = impulso 100% sopra il preset; senza energia sempre zero.
+	_approx(P.effective_thrust_ratio(0.3, 1.0, true), 1.0, 0.0, "Shift con preset 30% -> 100%")
+	_approx(P.effective_thrust_ratio(0.3, 0.0, true), 0.3, 0.0001, "rilascio Shift -> preset 30%")
+	_approx(P.effective_thrust_ratio(0.0, 0.0, true), 0.0, 0.0, "motore spento")
+	_approx(P.effective_thrust_ratio(0.8, 1.0, false), 0.0, 0.0, "energia esaurita: zero con Shift")
+	_approx(P.effective_thrust_ratio(0.8, 0.0, false), 0.0, 0.0, "energia esaurita: zero con preset")
+	_approx(P.effective_thrust_ratio(NAN, INF, true), 0.0, 0.0, "valori non finiti -> 0")
+	_approx(P.effective_thrust_ratio(2.0, -1.0, true), 1.0, 0.0, "preset limitato a 1")
+
+
+func _test_doubled_drafts() -> void:
+	var want := {"colonne_thermique_nord": 180.0, "colonne_thermique_ouest": 160.0, "chute_des_profondeurs": 200.0,
+		"colonne_thermique_est": 220.0, "colonne_thermique_nord_ouest": 220.0, "abime_oriental": 220.0,
+		"styx_maelstrom": 150.0, "aquillon_cyclone": 130.0, "vortex_meridional": 160.0}
+	var from_json := _weather()
+	var fallback := WeatherSystemScript.new()
+	for w: WeatherSystemScript in [from_json, fallback]:
+		_check(w.cells.size() == 9, "9 celle")
+		for c: Dictionary in w.cells:
+			_approx(float(c["radius_m"]), float(want[c["id"]]), 0.0, "%s raggio %.0f" % [c["id"], want[c["id"]]])
+	# Il flusso verticale copre il nuovo raggio: a 1.5x il vecchio raggio dall'asse c'e' ancora corrente.
+	var up := _cell(from_json, "colonne_thermique_nord")
+	var center := WeatherSystemScript.cell_world_center(up)
+	var probe := center + Vector3(135.0, 0.0, 0.0)
+	var flow: Dictionary = from_json.sample_flow(probe, float(up["alt_km"]))
+	_check((flow["wind_delta"] as Vector3).y > 0.5, "corrente ascensionale attiva a 135 m dall'asse (%.2f)" % (flow["wind_delta"] as Vector3).y)
+	# Radar: raggio in pixel proporzionale al raggio raddoppiato.
+	var radar := RadarMinimapScript.new()
+	radar.call("update_radar", Vector3.ZERO, 0.0, [], from_json.cells)
+	var blips: Array = radar.get("last_cell_blips")
+	var px_up := 0.0
+	for b: Dictionary in blips:
+		if b["kind"] == "updraft":
+			px_up = maxf(px_up, float(b["radius_px"]))
+	_approx(px_up, 220.0 * RadarMinimapScript.RADAR_RADIUS_PX / RadarMinimapScript.RADAR_RANGE_M, 0.0001, "radar: raggio massimo updraft 220 m")
+	radar.free()
+
+
+func _test_flight_gauges_integrated() -> void:
+	var D := CockpitDashboardScript
+	var dash: Variant = D.new()
+	dash.update_from_telemetry({"airspeed": 40.0, "thrust": 0.3, "atmo": {"temp_c": 90.0, "wind_speed_ms": 70.0, "acid_intensity": 0.4, "pressure_bar": 0.8}})
+	var specs: Array = dash.flight_gauge_specs()
+	var ids := []
+	var labels := []
+	for sp: Dictionary in specs:
+		ids.append(sp["id"])
+		labels.append(sp["label"])
+	_check(ids == ["airspeed", "temp", "wind", "thrust", "acid"], "5 quadranti di volo in ordine")
+	_check(labels == ["AIR m/s", "TEMP °C", "WIND m/s", "THRUST %", "ACID %"], "etichette dei quadranti di volo")
+	var centers := [Vector2(56, 200), Vector2(160, 200), Vector2(264, 200), Vector2(88, 266), Vector2(232, 266)]
+	var panel := Rect2(Vector2.ZERO, D.DASHBOARD_SIZE)
+	var rects: Array[Rect2] = []
+	for i in range(5):
+		var sp: Dictionary = specs[i]
+		_check(sp["center"] == centers[i] and float(sp["radius"]) == 27.0, "%s: centro e raggio" % sp["id"])
+		var r: Rect2 = D.suit_dial_rect(sp["center"], sp["radius"])
+		rects.append(r)
+		_check(panel.encloses(r), "%s dentro il cruscotto" % sp["id"])
+		_check(r.position.y > D.DIVIDER_TOP_Y and r.end.y < D.DIVIDER_SUIT_Y, "%s tra le linee y=166 e y=302" % sp["id"])
+		# Valore (cy+15) ed etichetta (cy+27) restano sopra la linea successiva.
+		_check(Vector2(sp["center"]).y + 27.0 < D.DIVIDER_SUIT_Y, "%s: testi dentro la fascia" % sp["id"])
+	for sp: Dictionary in dash.suit_gauge_specs():
+		var r: Rect2 = D.suit_dial_rect(sp["center"], sp["radius"])
+		rects.append(r)
+		_check(r.position.y > D.DIVIDER_SUIT_Y and not r.intersects(D.BALLOON_PLAQUE_RECT), "%s sotto y=302 e sopra la targa" % sp["id"])
+	_check(rects.size() == 9, "9 quadranti in tutto")
+	for a in range(rects.size()):
+		for b in range(a + 1, rects.size()):
+			_check(not rects[a].intersects(rects[b]), "quadranti %d e %d separati" % [a, b])
+	# Pressione centrata tra THRUST e ACID senza toccarli.
+	var p_rect := Rect2(D.PRESSURE_TEXT_X - 40.0, D.FLIGHT_ROW2_Y - 8.0, 80.0, 14.0)
+	_check(not p_rect.intersects(rects[3]) and not p_rect.intersects(rects[4]), "pressione tra i due quadranti")
+	# Valori e colori.
+	var thr: Dictionary = specs[3]
+	_approx(float(thr["ratio"]), 0.3, 0.0001, "THRUST ratio 0.3")
+	_check(thr["value_text"] == "30%" and thr["color"] == D.AMBER, "THRUST 30% ambra")
+	_check(str(specs[4]["value_text"]) == "40%" and specs[4]["color"] == D.ACID_YELLOW, "ACID 40% giallo")
+	_check(specs[1]["color"] == D.AMBER, "TEMP 90 C ambra")
+	dash.update_from_telemetry({"atmo": {"acid_intensity": 0.8}})
+	_check(dash.flight_gauge_specs()[4]["color"] == D.ALERT_RED, "ACID oltre 70% rosso")
+	dash.update_from_telemetry({"atmo": {"acid_intensity": 0.1}})
+	_check(dash.flight_gauge_specs()[4]["color"] == D.TEXT, "ACID basso neutro")
+	dash.update_from_telemetry({"thrust": 5.0, "atmo": {"acid_intensity": NAN}})
+	_approx(float(dash.flight_gauge_specs()[3]["ratio"]), 1.0, 0.0, "THRUST limitato a 100%")
+	_approx(float(dash.flight_gauge_specs()[4]["ratio"]), 0.0, 0.0, "ACID NaN -> 0")
+	dash.free()
+
+
+func _test_drafts_scene() -> void:
+	var visuals := _scene.get_node_or_null("AtmosphereVisuals")
+	var cell_node := visuals.find_child("WeatherCell_ColonneThermiqueNord", true, false) as Node3D if visuals != null else null
+	if cell_node == null:
+		_check(false, "anelli della colonna termica nord presenti")
+		return
+	var max_r := 0.0
+	for ring in cell_node.get_node("Spin").get_children():
+		max_r = maxf(max_r, ((ring as MeshInstance3D).mesh as TorusMesh).outer_radius)
+	_check(max_r > 0.75 * 180.0 and max_r <= 0.85 * 180.0 + 0.01, "anelli scalati sul raggio 180 m (%.1f)" % max_r)
+	_check(max_r > 0.85 * 90.0 * 1.5, "anelli piu' larghi del vecchio raggio")
+
+
+func _test_throttle_scene() -> void:
+	var player := _scene.get_node_or_null("Player")
+	if player == null:
+		_check(false, "Player presente")
+		return
+	player.call("respawn")
+	player.call("launch")
+	_check(int(player.get("state")) == 1, "in volo")
+	_approx(float(player.get("throttle_preset")), 0.0, 0.0, "launch: preset azzerato")
+	var suit: SuitSystemsScript = player.get("suit")
+	var alt: float = player.call("get_altitude_km")
+	player.set("last_atmo", (player.get("atmosphere") as AtmosphereModelScript).sample(alt))
+	player.call("_unhandled_input", _key(KEY_3))
+	_approx(float(player.get("throttle_preset")), 0.3, 0.0001, "tasto 3 -> preset 30%")
+	player.call("_process_flying", 0.016, alt)
+	_approx(float(player.get("thrust_ratio")), 0.3, 0.0001, "spinta 30% persistente senza tasti")
+	Input.action_press("thrust")
+	player.call("_process_flying", 0.016, alt)
+	_approx(float(player.get("thrust_ratio")), 1.0, 0.0001, "Shift premuto: 100%")
+	Input.action_release("thrust")
+	player.call("_process_flying", 0.016, alt)
+	_approx(float(player.get("thrust_ratio")), 0.3, 0.0001, "Shift rilasciato: torna al 30%")
+	player.call("_unhandled_input", _key(KEY_0))
+	_approx(float(player.get("throttle_preset")), 1.0, 0.0, "tasto 0 -> 100%")
+	player.call("_unhandled_input", _key(KEY_NONE, KEY_QUOTELEFT, 92))
+	_approx(float(player.get("throttle_preset")), 0.0, 0.0, "'\\' -> motore spento")
+	player.call("_unhandled_input", _key(KEY_KP_7))
+	_approx(float(player.get("throttle_preset")), 0.7, 0.0001, "tastierino 7 -> 70%")
+	var saved_energy := suit.energy
+	suit.energy = 0.0
+	Input.action_press("thrust")
+	player.call("_process_flying", 0.016, alt)
+	_approx(float(player.get("thrust_ratio")), 0.0, 0.0, "energia esaurita: zero anche con preset e Shift")
+	Input.action_release("thrust")
+	suit.energy = saved_energy
+	# Reset del preset su dock / die / respawn.
+	var station: Node3D = player.get("last_station")
+	player.call("dock_at", station, true)
+	_approx(float(player.get("throttle_preset")), 0.0, 0.0, "dock_at: preset azzerato")
+	_check(int(player.get("state")) == 0, "attraccato")
+	player.call("_unhandled_input", _key(KEY_5))
+	_approx(float(player.get("throttle_preset")), 0.0, 0.0, "da attraccato i tasti motore sono ignorati")
+	player.call("launch")
+	player.call("_unhandled_input", _key(KEY_5))
+	_approx(float(player.get("throttle_preset")), 0.5, 0.0001, "tasto 5 in volo")
+	player.call("_die", SuitSystemsScript.Status.OVERHEAT)
+	_approx(float(player.get("throttle_preset")), 0.0, 0.0, "_die: preset azzerato")
+	player.set("throttle_preset", 0.6)
+	player.call("respawn")
+	_approx(float(player.get("throttle_preset")), 0.0, 0.0, "respawn: preset azzerato")
+	var hud := _scene.get_node_or_null("HUD")
+	var hint := hud.get_node_or_null("HudRoot/HintLabel") as Label if hud != null else null
+	_check(hint != null and hint.text.contains("1-0/\\ thrust (SHIFT 100%)"), "aiuto con 1-0/\\ thrust (SHIFT 100%)")
+	_check(hint != null and hint.get_combined_minimum_size().x <= 884.0, "riga di aiuto entro 884 px")

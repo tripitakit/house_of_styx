@@ -123,15 +123,13 @@ while true; do
         printf '\n%b[%s] COMPLETATO (STATE=DONE, Iterazione %s/%s).%b\n' \
           "$C_GREEN" "$(date '+%H:%M:%S')" "$current_iter" "$MAX_ITERATIONS" "$C_RESET"
         send_desktop_notify "Multi-Agent: DONE" "Workflow completato e approvato da Antigravity (Gemini)." "normal"
-        last_key="$current_key"
-        break
+        printf '[watcher] Resto in ascolto per un nuovo ciclo (PLANNING / IMPLEMENTING).\n'
         ;;
       BLOCKED)
         printf '\n%b[%s] BLOCCATO (STATE=BLOCKED, Iterazione %s/%s). Controlla .agent-sync/REVIEW.md.%b\n' \
           "$C_RED" "$(date '+%H:%M:%S')" "$current_iter" "$MAX_ITERATIONS" "$C_RESET"
         send_desktop_notify "Multi-Agent: BLOCKED" "Intervento umano richiesto. Controlla REVIEW.md." "critical"
-        last_key="$current_key"
-        break
+        printf '[watcher] Resto in ascolto: correggi e reimposta lo stato per ripartire.\n'
         ;;
       IDLE)
         printf '%b[%s] Stato IDLE. Scrivi la richiesta in .agent-sync/SPEC.md e imposta PLANNING.%b\n' \

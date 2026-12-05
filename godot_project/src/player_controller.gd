@@ -67,6 +67,8 @@ var weather: WeatherSystemScript = null
 var state: int = FlightState.FLYING
 var balloon_active: bool = false
 var thrust_ratio: float = 0.0
+## Potenza motore persistente scelta con 1..9 / 0 (100%) e spenta con '\'. Shift da' un impulso al 100%.
+var throttle_preset: float = 0.0
 var current_station: Node3D = null
 var last_station: Node3D = null
 var pad_zone_station: Node3D = null
@@ -190,7 +192,7 @@ func _process_flying(delta: float, alt: float) -> void:
 		rotate_object_local(Vector3.FORWARD, right.y * auto_level_rate * delta)
 	transform.basis = transform.basis.orthonormalized()
 
-	thrust_ratio = Input.get_action_strength("thrust") if suit.can_use_thrust() else 0.0
+	thrust_ratio = effective_thrust_ratio(throttle_preset, Input.get_action_strength("thrust"), suit.can_use_thrust())
 
 	if Input.is_action_just_pressed("toggle_balloon"):
 		_toggle_balloon()
@@ -282,6 +284,7 @@ func _toggle_balloon() -> void:
 func dock_at(station: Node3D, instant: bool = false) -> void:
 	if station == null or state == FlightState.DEAD:
 		return
+	throttle_preset = 0.0
 	var previous_state := state
 	if instant or previous_state != FlightState.FLYING:
 		animator.reset_standing()
@@ -330,6 +333,7 @@ func launch() -> void:
 		return
 	var station := current_station
 	state = FlightState.FLYING
+	throttle_preset = 0.0
 	_sync_wing_collider()
 	current_station = null
 	_set_station_pilot_docked(station, false)
@@ -355,6 +359,7 @@ func respawn() -> void:
 	_set_station_pilot_docked(current_station, false)
 	suit.reset()
 	balloon_active = false
+	throttle_preset = 0.0
 	death_cause = ""
 	state = FlightState.FLYING
 	_sync_wing_collider()
@@ -377,6 +382,7 @@ func _die(status_value: int) -> void:
 	_pitch_wing_closure = 0.0
 	balloon_active = false
 	thrust_ratio = 0.0
+	throttle_preset = 0.0
 	death_cause = SuitSystemsScript.status_name(status_value)
 	state_changed.emit(state)
 	died.emit(death_cause, _station_name(last_station))
@@ -1139,6 +1145,45 @@ func _apply_wing_pose(wing: Node3D, flight_rot: Vector3, fold: float, flare: flo
 			float(WING_FOLD_SWEEPS[last]) - float(WING_OPEN_SWEEPS[last]), fold)
 		var last_rot: Vector3 = seg_rots[seg_rots.size() - 1]
 		tip.rotation = Vector3(last_rot.x * 0.7, -side * tip_sy_delta, last_rot.z * 0.7)
+
+
+## Preset motore da un tasto: 1..9 -> 0.1..0.9, 0 -> 1.0 (riga principale e tastierino),
+## '\\' -> 0.0 (KEY_BACKSLASH o unicode 92, anche su layout italiano). -1.0 per gli altri tasti.
+static func throttle_preset_from_key(keycode: int, physical_keycode: int = 0, unicode: int = 0) -> float:
+	if keycode == KEY_BACKSLASH or physical_keycode == KEY_BACKSLASH or unicode == 92:
+		return 0.0
+	for code in [keycode, physical_keycode]:
+		if code >= KEY_1 and code <= KEY_9:
+			return float(code - KEY_1 + 1) * 0.1
+		if code == KEY_0 or code == KEY_KP_0:
+			return 1.0
+		if code >= KEY_KP_1 and code <= KEY_KP_9:
+			return float(code - KEY_KP_1 + 1) * 0.1
+	return -1.0
+
+
+## Spinta effettiva: il massimo tra preset persistente e impulso Shift, zero senza energia.
+static func effective_thrust_ratio(preset: float, boost_action: float, can_thrust: bool) -> float:
+	if not can_thrust:
+		return 0.0
+	return clampf(maxf(clampf(_finite(preset), 0.0, 1.0), clampf(_finite(boost_action), 0.0, 1.0)), 0.0, 1.0)
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if state != FlightState.FLYING:
+		return
+	if is_inside_tree() and get_tree().paused:
+		return
+	if not (event is InputEventKey):
+		return
+	var k := event as InputEventKey
+	if not k.pressed or k.echo:
+		return
+	var preset := throttle_preset_from_key(k.keycode, k.physical_keycode, k.unicode)
+	if preset >= 0.0:
+		throttle_preset = preset
+		if is_inside_tree():
+			get_viewport().set_input_as_handled()
 
 
 static func _finite(v: Variant) -> float:

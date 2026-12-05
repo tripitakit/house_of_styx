@@ -259,7 +259,7 @@
         -330.0
       ],
       "alt_km": 53.0,
-      "radius_m": 90.0,
+      "radius_m": 180.0,
       "height_km": 8.0,
       "vertical_ms": 10.5,
       "swirl_ms": 2.0,
@@ -274,7 +274,7 @@
         -120.0
       ],
       "alt_km": 50.5,
-      "radius_m": 80.0,
+      "radius_m": 160.0,
       "height_km": 6.0,
       "vertical_ms": 9.0,
       "swirl_ms": 3.0,
@@ -289,7 +289,7 @@
         -400.0
       ],
       "alt_km": 49.0,
-      "radius_m": 100.0,
+      "radius_m": 200.0,
       "height_km": 5.0,
       "vertical_ms": -10.0,
       "swirl_ms": 4.0,
@@ -304,7 +304,7 @@
         -360.0
       ],
       "alt_km": 54.5,
-      "radius_m": 110.0,
+      "radius_m": 220.0,
       "height_km": 8.0,
       "vertical_ms": 11.0,
       "swirl_ms": 2.0,
@@ -319,7 +319,7 @@
         -760.0
       ],
       "alt_km": 55.5,
-      "radius_m": 110.0,
+      "radius_m": 220.0,
       "height_km": 8.0,
       "vertical_ms": 11.0,
       "swirl_ms": 2.0,
@@ -349,7 +349,7 @@
         640.0
       ],
       "alt_km": 49.0,
-      "radius_m": 110.0,
+      "radius_m": 220.0,
       "height_km": 5.0,
       "vertical_ms": -10.0,
       "swirl_ms": 4.0,

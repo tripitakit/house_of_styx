@@ -449,7 +449,7 @@ func _build() -> void:
 
 	_hint_label = _make_label(13, Color(1.0, 1.0, 1.0, 0.75))
 	_hint_label.name = "HintLabel"
-	_hint_label.text = "W/S pitch  A/D roll  SHIFT thrust  B balloon  SPACE/F dock/take off  R respawn  TAB target  ESC pause\nBelow 44 km = overheating | Above ~64 km = rarefaction stall"
+	_hint_label.text = "W/S pitch  A/D roll  1-0/\\ thrust (SHIFT 100%)  B balloon  SPACE/F dock/take off  R respawn  TAB target  ESC pause\nBelow 44 km = overheating | Above ~64 km = rarefaction stall"
 	_root.add_child(_hint_label)
 	_place(_hint_label, Control.PRESET_BOTTOM_LEFT, 16.0, -52.0, 900.0, -12.0)
 

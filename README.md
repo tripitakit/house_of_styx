@@ -5,7 +5,7 @@
 
 A wingsuit flight simulator in the clouds of Venus, between 40 and 70 km of altitude.
 The pilot, a *coureur des vents*, flies among floating habitats, wild floaters and trawlers.
-The setting is inspired by the novel *The House of Styx*.
+The setting is inspired by the novel *The House of Styx* by Derek Künsken.
 
 Graphics, audio and animations are all procedural: the project uses no external assets.
 
@@ -43,7 +43,9 @@ Alternatively, open `godot_project/project.godot` in the Godot editor and press 
 |---|---|
 | W / S | pitch |
 | A / D | roll |
-| SHIFT | thrust |
+| 1 … 9 / 0 | set engine thrust (10% … 90% / 100%) |
+| \\ | engine off |
+| SHIFT (hold) | thrust boost to 100% |
 | B | emergency balloon |
 | SPACE / F | dock / take off |
 | TAB | next target |

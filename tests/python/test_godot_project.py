@@ -2260,17 +2260,17 @@ def _rect_overlap(a, b):
 
 def test_suit_gauges_layout():
     c = gd_constants("src/cockpit_dashboard.gd")
-    assert (c["SUIT_DIAL_RADIUS"], c["SUIT_ROW1_Y"], c["SUIT_ROW2_Y"]) == (31.0, 332.0, 414.0)
+    assert (c["SUIT_DIAL_RADIUS"], c["SUIT_ROW1_Y"], c["SUIT_ROW2_Y"]) == (28.0, 339.0, 410.0)
     assert (c["SUIT_COL_LEFT_X"], c["SUIT_COL_RIGHT_X"]) == (84.0, 236.0)
     text = read("src/cockpit_dashboard.gd")
     assert "const BALLOON_PLAQUE_RECT: Rect2 = Rect2(18.0, 452.0, 284.0, 20.0)" in text
-    assert "const SUIT_PANEL_RECT: Rect2 = Rect2(10.0, 292.0, 300.0, 184.0)" in text
+    assert "const SUIT_PANEL_RECT: Rect2 = Rect2(10.0, 302.0, 300.0, 174.0)" in text
     plaque = (18.0, 452.0, 302.0, 472.0)
-    panel = (10.0, 292.0, 310.0, 476.0)
+    panel = (10.0, 302.0, 310.0, 476.0)
     rects = suit_gauge_layout(c)
     for r in rects:
         assert r[0] >= panel[0] and r[1] >= panel[1] and r[2] <= panel[2] and r[3] <= panel[3], r
-        assert r[1] > 286.0 and not _rect_overlap(r, plaque), r
+        assert r[1] > 302.0 and not _rect_overlap(r, plaque), r
     for i in range(4):
         for j in range(i + 1, 4):
             assert not _rect_overlap(rects[i], rects[j]), (i, j)
@@ -2632,10 +2632,10 @@ def test_wing_articulation_source():
 # --- Arcipelago espanso, organismi opachi Styx, collisioni complete ------------------------
 
 NEW_CELLS = {
-    "colonne_thermique_est": ("updraft", [780.0, -360.0], 54.5, 110.0, 8.0, 11.0),
-    "colonne_thermique_nord_ouest": ("updraft", [-680.0, -760.0], 55.5, 110.0, 8.0, 11.0),
+    "colonne_thermique_est": ("updraft", [780.0, -360.0], 54.5, 220.0, 8.0, 11.0),
+    "colonne_thermique_nord_ouest": ("updraft", [-680.0, -760.0], 55.5, 220.0, 8.0, 11.0),
     "vortex_meridional": ("storm_vortex", [-540.0, 680.0], 46.8, 160.0, 6.0, 7.0),
-    "abime_oriental": ("downdraft", [1080.0, 640.0], 49.0, 110.0, 5.0, -10.0),
+    "abime_oriental": ("downdraft", [1080.0, 640.0], 49.0, 220.0, 5.0, -10.0),
 }
 NEW_SOLOS = {"floater_titane_nord": (59.0, [420.0, -1080.0], 26.5), "floater_ombre_ouest": (55.4, [-980.0, -480.0], 21.0),
              "floater_derive_sud": (52.6, [-320.0, 560.0], 17.5), "floater_zephir_haut": (60.2, [-620.0, -1380.0], 14.0)}
@@ -3167,9 +3167,12 @@ def test_cockpit_dashboard_source():
     status = func_body(text, "balloon_status_text")
     for label in ("BALLOON: ACTIVE", "BALLOON: READY", "BALLOON: LOW O2"):
         assert label in status, label
+    flight = func_body(text, "flight_gauge_specs")
+    for label in ('"AIR m/s"', '"TEMP °C"', '"WIND m/s"', '"THRUST %"', '"ACID %"'):
+        assert label in flight, label
     gauges = func_body(text, "_draw_gauges")
-    for label in ('"AIR m/s"', '"TEMP °C"', '"WIND m/s"', "THRUST", "ACID", "bar"):
-        assert label in gauges, label
+    assert "flight_gauge_specs()" in gauges and '"P %.2f bar"' in gauges
+    assert "THRUST %.0f%%" not in text and "ACID %.0f%%" not in text, "vecchie micro-barre rimosse"
     assert c["TEMP_WARN_C"] == 80.0 and c["TEMP_LETHAL_C"] == 117.0
 
 
@@ -3647,3 +3650,127 @@ def test_godot_main_scene_runs_without_errors():
     assert proc.returncode == 0, proc.stdout[-4000:]
     for marker in ("SCRIPT ERROR", "Parse Error", "ERROR:"):
         assert marker not in proc.stdout, proc.stdout[-4000:]
+
+
+# --- Iterazione: motore 1-0 / \\ / Shift, correnti raddoppiate, quadranti integrati ---
+
+def throttle_preset(keycode, physical=0, unicode=0):
+    KEY_0, KEY_1, KEY_9, KEY_BACKSLASH = 48, 49, 57, 92
+    KEY_KP_0, KEY_KP_1, KEY_KP_9 = 4194438, 4194439, 4194447
+    if keycode == KEY_BACKSLASH or physical == KEY_BACKSLASH or unicode == 92:
+        return 0.0
+    for code in (keycode, physical):
+        if KEY_1 <= code <= KEY_9:
+            return (code - KEY_1 + 1) * 0.1
+        if code in (KEY_0, KEY_KP_0):
+            return 1.0
+        if KEY_KP_1 <= code <= KEY_KP_9:
+            return (code - KEY_KP_1 + 1) * 0.1
+    return -1.0
+
+
+def effective_thrust(preset, boost, can_thrust):
+    if not can_thrust:
+        return 0.0
+    f = lambda v: 0.0 if (v != v or v in (float("inf"), float("-inf"))) else v
+    return min(max(max(min(max(f(preset), 0.0), 1.0), min(max(f(boost), 0.0), 1.0)), 0.0), 1.0)
+
+
+@pytest.mark.parametrize("key,want", [(49 + i, (i + 1) * 0.1) for i in range(9)] + [(48, 1.0), (4194438, 1.0), (4194441, 0.3), (92, 0.0), (65, -1.0)])
+def test_throttle_preset_replica(key, want):
+    assert throttle_preset(key) == pytest.approx(want)
+
+
+def test_throttle_backslash_italian_layout():
+    assert throttle_preset(0, 96, 92) == 0.0
+    assert throttle_preset(0, 51) == pytest.approx(0.3)
+
+
+@pytest.mark.parametrize("preset,boost,can,want", [(0.3, 1.0, True, 1.0), (0.3, 0.0, True, 0.3), (0.8, 1.0, False, 0.0),
+                                                    (0.8, 0.0, False, 0.0), (float("nan"), float("inf"), True, 0.0), (2.0, -1.0, True, 1.0)])
+def test_effective_thrust_replica(preset, boost, can, want):
+    assert effective_thrust(preset, boost, can) == pytest.approx(want)
+
+
+def test_throttle_source():
+    text = read("src/player_controller.gd")
+    assert re.search(r"(?m)^var throttle_preset: float = 0\.0", text)
+    assert "static func throttle_preset_from_key(keycode: int, physical_keycode: int = 0, unicode: int = 0) -> float" in text
+    assert "static func effective_thrust_ratio(preset: float, boost_action: float, can_thrust: bool) -> float" in text
+    keyf = func_body(text, "throttle_preset_from_key")
+    for part in ("KEY_BACKSLASH", "unicode == 92", "KEY_KP_0", "KEY_KP_1", "KEY_KP_9", "KEY_0", "KEY_1", "KEY_9"):
+        assert part in keyf, part
+    eff = func_body(text, "effective_thrust_ratio")
+    assert "clampf(maxf(clampf(_finite(preset), 0.0, 1.0), clampf(_finite(boost_action), 0.0, 1.0)), 0.0, 1.0)" in eff
+    fly = func_body(text, "_process_flying")
+    assert 'thrust_ratio = effective_thrust_ratio(throttle_preset, Input.get_action_strength("thrust"), suit.can_use_thrust())' in fly
+    unh = func_body(text, "_unhandled_input")
+    assert "state != FlightState.FLYING" in unh and "get_tree().paused" in unh and "k.echo" in unh
+    assert "set_input_as_handled()" in unh
+    for fn in ("dock_at", "launch", "respawn", "_die"):
+        assert "throttle_preset = 0.0" in func_body(text, fn), fn
+
+
+def test_hint_mentions_throttle_keys():
+    hud = read("src/hud_controller.gd")
+    assert '1-0/\\\\ thrust (SHIFT 100%)' in hud and "TAB target" in hud and "ESC pause" in hud
+
+
+DOUBLED = {"colonne_thermique_nord": 180.0, "colonne_thermique_ouest": 160.0, "chute_des_profondeurs": 200.0,
+           "colonne_thermique_est": 220.0, "colonne_thermique_nord_ouest": 220.0, "abime_oriental": 220.0}
+VORTICES = {"styx_maelstrom": 150.0, "aquillon_cyclone": 130.0, "vortex_meridional": 160.0}
+
+
+def test_drafts_doubled_json_and_fallback(data):
+    cells = {c["id"]: c for c in data["weather_cells"]}
+    for cid, r in {**DOUBLED, **VORTICES}.items():
+        assert cells[cid]["radius_m"] == r, cid
+        assert (cells[cid]["kind"] == "storm_vortex") == (cid in VORTICES), cid
+    text = read("src/weather_system.gd")
+    for cid, r in {**DOUBLED, **VORTICES}.items():
+        assert re.search(r'"id": "%s",[^\n]*"radius_m": %.1f,' % (cid, r), text), cid
+
+
+def flight_gauge_layout(c):
+    r = c["FLIGHT_DIAL_RADIUS"] + c["SUIT_DIAL_BEZEL"]
+    centers = [(56.0, c["FLIGHT_ROW1_Y"]), (160.0, c["FLIGHT_ROW1_Y"]), (264.0, c["FLIGHT_ROW1_Y"]),
+               (88.0, c["FLIGHT_ROW2_Y"]), (232.0, c["FLIGHT_ROW2_Y"])]
+    return [(x - r, y - r, x + r, y + r) for x, y in centers]
+
+
+def test_flight_gauges_layout():
+    c = gd_constants("src/cockpit_dashboard.gd")
+    text = read("src/cockpit_dashboard.gd")
+    assert (c["FLIGHT_DIAL_RADIUS"], c["FLIGHT_ROW1_Y"], c["FLIGHT_ROW2_Y"]) == (27.0, 200.0, 266.0)
+    assert "const FLIGHT_ROW1_XS: Array = [56.0, 160.0, 264.0]" in text
+    assert "const FLIGHT_ROW2_XS: Array = [88.0, 232.0]" in text
+    assert (c["PRESSURE_TEXT_X"], c["DIVIDER_TOP_Y"], c["DIVIDER_SUIT_Y"]) == (160.0, 166.0, 302.0)
+    flight = flight_gauge_layout(c)
+    suit = suit_gauge_layout(c)
+    plaque = (18.0, 452.0, 302.0, 472.0)
+    for r in flight:
+        assert r[0] >= 0.0 and r[2] <= 320.0 and r[1] > 166.0 and r[3] < 302.0, r
+    for r in suit:
+        assert r[1] > 302.0 and not _rect_overlap(r, plaque), r
+    allr = flight + suit
+    for i in range(len(allr)):
+        for j in range(i + 1, len(allr)):
+            assert not _rect_overlap(allr[i], allr[j]), (i, j)
+    pressure = (120.0, 258.0, 200.0, 272.0)
+    assert not _rect_overlap(pressure, flight[3]) and not _rect_overlap(pressure, flight[4])
+
+
+def test_dashboard_no_black_backgrounds():
+    text = read("src/cockpit_dashboard.gd")
+    for fn in ("_draw_suit_gauges", "_draw_suit_dial", "_draw_arc_gauge"):
+        body = func_body(text, fn)
+        assert "Color(0.035, 0.022, 0.01" not in body and "Color(0.05, 0.03, 0.01" not in body, fn
+    suit = func_body(text, "_draw_suit_gauges")
+    assert "SUIT_PANEL_RECT" not in suit, "nessun rettangolo di sotto-plancia disegnato"
+    assert "Color(BRASS_DARK.r, BRASS_DARK.g, BRASS_DARK.b, 0.45)" in suit
+    draw = func_body(text, "_draw")
+    assert "DIVIDER_TOP_Y" in draw and "DIVIDER_SUIT_Y" in draw and "draw_rect(rect, PANEL_BG)" in draw
+    specs = func_body(text, "flight_gauge_specs")
+    assert '"zones": [[0.0, 0.7, AMBER.darkened(0.45)], [0.7, 1.0, AMBER]]' in specs
+    assert '"zones": [[0.0, 0.25, OK_GREEN.darkened(0.45)], [0.25, 0.6, ACID_YELLOW], [0.6, 1.0, ALERT_RED]]' in specs
+    assert "ALERT_RED if acid_intensity > 0.7 else (ACID_YELLOW if acid_intensity > 0.25 else TEXT)" in specs

@@ -19,14 +19,7 @@ if [[ -f "scripts/agent-watcher.sh" ]]; then
   chmod +x scripts/agent-watcher.sh
 fi
 
-if [[ -f ".gitignore" ]]; then
-  if ! grep -qxF ".agent-sync/" .gitignore; then
-    echo ".agent-sync/" >> .gitignore
-    echo "[init] Aggiunto .agent-sync/ a .gitignore"
-  fi
-else
-  echo "[init] Nota: nessun .gitignore trovato. Ricorda di ignorare .agent-sync/ nel tuo repository."
-fi
+# .agent-sync/ resta versionato nel repository (non va in .gitignore).
 
 echo "[init] Struttura .agent-sync/ inizializzata correttamente (STATE=IDLE, ITERATION=1)."
 echo "[init] Per iniziare:"

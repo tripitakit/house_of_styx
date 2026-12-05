@@ -16,7 +16,7 @@ Ogni estensione legge **solo** il proprio file di istruzioni:
 ├── GEMINI.md                     # Caricato solo da Antigravity (Gemini)
 ├── .claude/
 │   └── CLAUDE.md                 # Caricato solo da Claude Code
-├── init-sync.sh                  # Inizializza .agent-sync/ e .gitignore
+├── init-sync.sh                  # Inizializza .agent-sync/ (versionato nel repo)
 ├── agent-watcher.sh              # Watcher di notifica nel terminale di VS Code (no tmux)
 └── README_SETUP.md
 ```
