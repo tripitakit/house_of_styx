@@ -18,6 +18,9 @@ const BOB_AMPLITUDE: float = 1.2
 const BOB_SPEED: float = 0.35
 ## Cilindro d'approccio sopra il pad: nessun collider strutturale puo' invaderlo.
 const PAD_CLEAR_RADIUS: float = 10.5
+## Albero del faro dietro il pad, in diagonale: fuori dalla linea della camera (asse -X)
+## quando il pilota attracca rivolto verso l'esterno (+X), e lontano dai serbatoi (-Z).
+const BEACON_MAST_XZ: Vector2 = Vector2(-6.4, 6.4)
 const PAD_CLEAR_Y_MIN: float = -0.5
 const PAD_CLEAR_Y_MAX: float = 11.0
 
@@ -92,6 +95,13 @@ func get_dock_position() -> Vector3:
 	return to_global(Vector3(0.0, DOCK_HEIGHT, 0.0))
 
 
+## Direzione orizzontale verso l'esterno rispetto allo scafo (-X): +X locale della piattaforma.
+func get_dock_forward() -> Vector3:
+	var out := global_transform.basis.x if is_inside_tree() else transform.basis.x
+	out.y = 0.0
+	return out.normalized() if out.length_squared() > 0.0001 else Vector3.RIGHT
+
+
 func get_beacon_position() -> Vector3:
 	return to_global(Vector3(0.0, 9.0, 0.0))
 
@@ -158,8 +168,8 @@ func _build_hull() -> void:
 	add_child(hull)
 	_hull_body = hull
 	var r90 := Vector3(0.0, 0.0, PI * 0.5)
-	# Blocco serbatoi esterno al pad (comune a tutti gli stili).
-	_add_hull_shape(_box_shape(Vector3(2.2, 3.6, 8.4)), Vector3(PAD_RADIUS + 2.2, 1.0, 0.0))
+	# Blocco serbatoi esterno al pad (comune a tutti gli stili), sul fianco -Z: il settore +X di decollo resta libero.
+	_add_hull_shape(_box_shape(Vector3(8.4, 3.6, 2.2)), Vector3(0.0, 1.0, -(PAD_RADIUS + 2.2)))
 	match style:
 		"bio_trawler":
 			_add_hull_shape(_sphere_shape(15.0), Vector3(-22.0, 22.0, 0.0))
@@ -234,17 +244,17 @@ func _build_beacon() -> void:
 	mast.top_radius = 0.15
 	mast.bottom_radius = 0.25
 	mast.height = 8.0
-	_add_mesh(self, mast, _mat(Color(0.25, 0.25, 0.27), 0.5), Vector3(-PAD_RADIUS + 1.0, 4.0, 0.0))
+	_add_mesh(self, mast, _mat(Color(0.25, 0.25, 0.27), 0.5), Vector3(BEACON_MAST_XZ.x, 4.0, BEACON_MAST_XZ.y))
 	var bulb := SphereMesh.new()
 	bulb.radius = 0.7
 	bulb.height = 1.4
 	_beacon_material = _emissive(beacon_color, 3.0)
-	_add_mesh(self, bulb, _beacon_material, Vector3(-PAD_RADIUS + 1.0, 8.6, 0.0))
+	_add_mesh(self, bulb, _beacon_material, Vector3(BEACON_MAST_XZ.x, 8.6, BEACON_MAST_XZ.y))
 	_beacon_light = OmniLight3D.new()
 	_beacon_light.light_color = beacon_color
 	_beacon_light.omni_range = 70.0
 	_beacon_light.light_energy = 2.0
-	_beacon_light.position = Vector3(-PAD_RADIUS + 1.0, 9.0, 0.0)
+	_beacon_light.position = Vector3(BEACON_MAST_XZ.x, 9.0, BEACON_MAST_XZ.y)
 	add_child(_beacon_light)
 
 
@@ -287,16 +297,16 @@ func _build_pad_details() -> void:
 		_add_mesh(details, _cylinder(0.12, 1.1), _brass_mat(), p + Vector3(0.0, 0.55, 0.0))
 		_add_mesh(details, _sphere(0.22), _emissive(Color(1.0, 0.78, 0.4), 1.6), p + Vector3(0.0, 1.25, 0.0))
 		_add_mesh(details, _cylinder(0.26, 0.06), _brass_mat(), p + Vector3(0.0, 1.5, 0.0))
-	# Serbatoi di rifornimento (energia, ossigeno, gas pallone) in rame.
+	# Serbatoi di rifornimento (energia, ossigeno, gas pallone) in rame, sul fianco -Z del pad.
 	for k in range(3):
-		var z := -3.0 + k * 3.0
-		var tank_pos := Vector3(PAD_RADIUS + 2.2, 1.2, z)
+		var tx := -3.0 + k * 3.0
+		var tank_pos := Vector3(tx, 1.2, -(PAD_RADIUS + 2.2))
 		_add_mesh(details, _cylinder(1.0, 2.4), _copper_mat(), tank_pos)
 		_add_mesh(details, _sphere(1.0), _copper_mat(), tank_pos + Vector3(0.0, 1.2, 0.0), Vector3.ZERO, Vector3(1.0, 0.45, 1.0))
 		_add_mesh(details, _torus(0.95, 1.08), _brass_mat(), tank_pos + Vector3(0.0, 0.6, 0.0))
 		_add_mesh(details, _torus(0.95, 1.08), _brass_mat(), tank_pos + Vector3(0.0, -0.6, 0.0))
-		_add_pipe(details, tank_pos + Vector3(-1.0, -0.6, 0.0), Vector3(PAD_RADIUS - 1.5, 0.15, z * 0.6), _copper_mat())
-	_add_mesh(details, _box(Vector3(1.2, 2.6, 8.0)), _iron_mat(), Vector3(PAD_RADIUS + 2.2, -0.4, 0.0))
+		_add_pipe(details, tank_pos + Vector3(0.0, -0.6, 1.0), Vector3(tx * 0.6, 0.15, -(PAD_RADIUS - 1.5)), _copper_mat())
+	_add_mesh(details, _box(Vector3(8.0, 2.6, 1.2)), _iron_mat(), Vector3(0.0, -0.4, -(PAD_RADIUS + 2.2)))
 
 
 # --- Stili --------------------------------------------------------------------

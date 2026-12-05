@@ -25,6 +25,7 @@ const CockpitDashboardScript := preload("res://src/cockpit_dashboard.gd")
 const PauseMenuScript := preload("res://src/pause_menu.gd")
 const MainScript := preload("res://src/main.gd")
 const PlayerControllerScript := preload("res://src/player_controller.gd")
+const HabitatStationScript := preload("res://src/habitat_station.gd")
 const MAIN_SCENE_PATH: String = "res://scenes/main.tscn"
 const SMOKE_FRAMES: int = 90
 
@@ -158,6 +159,7 @@ func _process(_delta: float) -> bool:
 		_run("collided_feedback_wiring", _test_collided_wiring_scene)
 		_run("drafts_doubled_in_scene", _test_drafts_scene)
 		_run("throttle_in_scene", _test_throttle_scene)
+		_run("launch_outward_from_habitats_in_scene", _test_launch_outward_scene)
 		_finish()
 		return true
 	return false
@@ -4214,3 +4216,85 @@ func _test_throttle_scene() -> void:
 	var hint := hud.get_node_or_null("HudRoot/HintLabel") as Label if hud != null else null
 	_check(hint != null and hint.text.contains("1-0/\\ thrust (SHIFT 100%)"), "aiuto con 1-0/\\ thrust (SHIFT 100%)")
 	_check(hint != null and hint.get_combined_minimum_size().x <= 884.0, "riga di aiuto entro 884 px")
+
+
+## Simula n tick di volo; ritorna il numero di tick con contatti fisici.
+func _fly_ticks(player: Node, n: int) -> int:
+	var hit_ticks := 0
+	for i in range(n):
+		player.call("_physics_process", 1.0 / 60.0)
+		if (player as CharacterBody3D).get_slide_collision_count() > 0:
+			hit_ticks += 1
+		if int(player.get("state")) != 1:
+			break
+	return hit_ticks
+
+
+func _test_launch_outward_scene() -> void:
+	var player := _scene.get_node_or_null("Player") as CharacterBody3D
+	var habitats := _scene.get_node_or_null("Habitats")
+	if player == null or habitats == null:
+		_check(false, "Player e Habitats presenti")
+		return
+	var stations := habitats.get_children()
+	_check(stations.size() == 10, "10 habitat in scena")
+	var collided_count := [0]
+	var on_collided := func(_s: float, _sev: float, _o: String) -> void: collided_count[0] += 1
+	player.connect("collided", on_collided)
+	var suit: SuitSystemsScript = player.get("suit")
+	var spawn: Node3D = null
+	for st: Node3D in stations:
+		if str(st.get("habitat_id")) == "relais_daquillon":
+			spawn = st
+	for st: Node3D in stations:
+		var sname := str(st.get("display_name"))
+		var out: Vector3 = st.call("get_dock_forward")
+		_check(absf(out.y) < 0.00001 and absf(out.length() - 1.0) < 0.0001, "%s: dock_forward orizzontale e unitario" % sname)
+		var to_hull := st.to_global(Vector3(-26.0, 0.0, 0.0)) - st.global_position
+		to_hull.y = 0.0
+		_check(out.dot(to_hull.normalized()) < -0.5, "%s: dock_forward opposto allo scafo" % sname)
+		# Serbatoi sul fianco -Z: nessun collider dello scafo nel corridoio +X davanti al pad.
+		var hull := st.get_node_or_null("HullBody") as StaticBody3D
+		var tank_ok := false
+		if hull != null:
+			for cs in hull.get_children():
+				var box := (cs as CollisionShape3D).shape as BoxShape3D if cs is CollisionShape3D else null
+				if box != null and box.size.is_equal_approx(Vector3(8.4, 3.6, 2.2)):
+					var p := (cs as CollisionShape3D).position
+					tank_ok = p.z < -HabitatStationScript.PAD_RADIUS and absf(p.x) < 0.001
+		_check(tank_ok, "%s: blocco serbatoi sul fianco -Z" % sname)
+		_check(hull != null and _pad_clearance_hits(st, hull) == 0, "%s: pad ancora sgombro" % sname)
+		for pitch_down in [0.0, 0.35]:
+			for mode in ["instant", "landing"]:
+				player.call("respawn")
+				player.call("dock_at", st, true)
+				if mode == "landing":
+					# Arrivo in volo con la prua verso lo scafo (-X): l'attracco deve girare il pilota.
+					player.call("launch")
+					player.global_position = st.call("get_dock_position") + Vector3(0.0, 2.0, 0.0)
+					player.look_at(player.global_position - out, Vector3.UP)
+					player.call("dock_at", st)
+				var fwd := -player.global_transform.basis.z
+				_check(fwd.dot(out) > 0.99, "%s (%s): muso verso l'esterno (%.3f)" % [sname, mode, fwd.dot(out)])
+				collided_count[0] = 0
+				player.call("launch")
+				if pitch_down > 0.0:
+					Input.action_press("pitch_down", pitch_down)
+				var hits := _fly_ticks(player, 120)
+				Input.action_release("pitch_down")
+				_check(hits == 0 and collided_count[0] == 0, "%s (%s, picchiata %.2f): decollo senza contatti (%d tick, %d urti)" % [sname, mode, pitch_down, hits, collided_count[0]])
+				_check(suit.status == SuitSystemsScript.Status.ALIVE, "%s (%s): pilota vivo" % [sname, mode])
+		# Respawn dopo aver puntato lo scafo: di nuovo rivolto all'esterno.
+		player.call("respawn")
+		player.call("dock_at", st, true)
+		player.set("last_station", st)
+		player.call("launch")
+		player.look_at(player.global_position - out, Vector3.UP)
+		player.call("respawn")
+		_check((-player.global_transform.basis.z).dot(out) > 0.99, "%s: respawn rivolto all'esterno" % sname)
+	player.disconnect("collided", on_collided)
+	# Spawn iniziale: Relais D'Aquillon, muso verso +X della stazione.
+	if spawn != null:
+		player.set("last_station", spawn)
+		player.call("respawn")
+		_check((-player.global_transform.basis.z).dot(spawn.call("get_dock_forward")) > 0.99, "spawn Relais D'Aquillon rivolto all'esterno")

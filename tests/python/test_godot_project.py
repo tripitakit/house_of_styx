@@ -2443,7 +2443,7 @@ def _inside(kind, dims, local):
 
 @pytest.mark.parametrize("style", sorted(HULL_SHAPES))
 def test_habitat_hull_keeps_pad_clear(style):
-    shapes = HULL_SHAPES[style] + [("box", (2.2, 3.6, 8.4), (12.2, 1.0, 0.0), False)]
+    shapes = HULL_SHAPES[style] + [("box", (8.4, 3.6, 2.2), (0.0, 1.0, -12.2), False)]
     for iy in range(12):
         y = -0.5 + 11.5 * iy / 11
         for ir in range(8):
@@ -2463,7 +2463,7 @@ def test_hull_source_unscaled():
     hull = func_body(hab, "_build_hull")
     assert 'hull.name = "HullBody"' in hull and "StaticBody3D.new()" in hull
     for k in ("_capsule_shape(13.0, 52.0)", "_sphere_shape(15.0)", "_cylinder_shape(7.5, 11.0)", "_capsule_shape(18.0, 74.0)",
-              "_box_shape(Vector3(2.2, 3.6, 8.4))", "Vector2(pos.x, pos.z).length() - reach > PAD_CLEAR_RADIUS"):
+              "_box_shape(Vector3(8.4, 3.6, 2.2))", "Vector2(pos.x, pos.z).length() - reach > PAD_CLEAR_RADIUS"):
         assert k in hull, k
     org = read("src/floating_organism.gd")
     ohull = func_body(org, "_build_hull")
@@ -3774,3 +3774,47 @@ def test_dashboard_no_black_backgrounds():
     assert '"zones": [[0.0, 0.7, AMBER.darkened(0.45)], [0.7, 1.0, AMBER]]' in specs
     assert '"zones": [[0.0, 0.25, OK_GREEN.darkened(0.45)], [0.25, 0.6, ACID_YELLOW], [0.6, 1.0, ALERT_RED]]' in specs
     assert "ALERT_RED if acid_intensity > 0.7 else (ACID_YELLOW if acid_intensity > 0.25 else TEXT)" in specs
+
+
+# --- Iterazione: decollo verso l'esterno dalle piattaforme degli habitat ---
+
+def test_dock_forward_source():
+    hab = read("src/habitat_station.gd")
+    assert "func get_dock_forward() -> Vector3:" in hab
+    body = func_body(hab, "get_dock_forward")
+    assert "global_transform.basis.x if is_inside_tree() else transform.basis.x" in body
+    assert "out.y = 0.0" in body and "Vector3.RIGHT" in body
+    ctrl = func_body(read("src/player_controller.gd"), "dock_at")
+    assert 'station.has_method("get_dock_forward")' in ctrl and 'station.call("get_dock_forward")' in ctrl
+    assert "(df as Vector3).is_finite()" in ctrl
+    assert "look_at(dock_pos + dir, Vector3.UP)" in ctrl
+    assert "Transform3D(Basis.looking_at(dir, Vector3.UP), dock_pos)" in ctrl
+    assert "get_dock_forward" not in read("src/floating_organism.gd"), "gli organismi mantengono la rotta d'arrivo"
+
+
+def test_tanks_moved_off_launch_lane():
+    hab = read("src/habitat_station.gd")
+    c = gd_constants("src/habitat_station.gd")
+    hull = func_body(hab, "_build_hull")
+    assert "_add_hull_shape(_box_shape(Vector3(8.4, 3.6, 2.2)), Vector3(0.0, 1.0, -(PAD_RADIUS + 2.2)))" in hull
+    assert "PAD_RADIUS + 2.2, 1.0, 0.0" not in hab
+    pad = func_body(hab, "_build_pad_details")
+    assert "var tank_pos := Vector3(tx, 1.2, -(PAD_RADIUS + 2.2))" in pad and "var tx := -3.0 + k * 3.0" in pad
+    assert "_box(Vector3(8.0, 2.6, 1.2)), _iron_mat(), Vector3(0.0, -0.4, -(PAD_RADIUS + 2.2))" in pad
+    # Blocco serbatoi (8.4 x 3.6 x 2.2) fuori dal cerchio libero e fuori dal corridoio +X di decollo.
+    z_near = c["PAD_RADIUS"] + 2.2 - 1.1
+    assert z_near > c["PAD_CLEAR_RADIUS"]
+    for tx in (-3.0, 0.0, 3.0):
+        assert abs(-(c["PAD_RADIUS"] + 2.2)) > c["PAD_RADIUS"] and abs(tx) + 1.0 < c["PAD_RADIUS"]
+
+
+def test_beacon_mast_off_chase_camera_line():
+    hab = read("src/habitat_station.gd")
+    assert "const BEACON_MAST_XZ: Vector2 = Vector2(-6.4, 6.4)" in hab
+    beacon = func_body(hab, "_build_beacon")
+    assert beacon.count("BEACON_MAST_XZ.x") == 3 and "-PAD_RADIUS + 1.0" not in beacon
+    mx, mz = -6.4, 6.4
+    # Camera di inseguimento 11 m dietro il pilota rivolto a +X: l'albero resta lontano dall'asse -X.
+    assert abs(mz) > 3.0
+    # Dentro il bordo del pad, lontano dal blocco serbatoi (z <= -11.1) e dal corridoio +X.
+    assert math.hypot(mx, mz) < 10.0 and mz > 0.0 and mx < 0.0

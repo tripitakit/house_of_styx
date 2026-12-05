@@ -308,13 +308,23 @@ func dock_at(station: Node3D, instant: bool = false) -> void:
 		suit.retract_balloon()
 	balloon_active = false
 	velocity = Vector3.ZERO
-	# Atterra livellato mantenendo la sola direzione orizzontale del muso.
+	# Atterra livellato. Sugli habitat il muso punta sempre verso l'esterno (scafo alle spalle),
+	# cosi' il salto non finisce contro la struttura; sugli organismi resta la rotta d'arrivo.
 	var fwd := -global_transform.basis.z
+	if station.has_method("get_dock_forward"):
+		var df: Variant = station.call("get_dock_forward")
+		if df is Vector3 and (df as Vector3).is_finite():
+			fwd = df
 	fwd.y = 0.0
 	if fwd.length_squared() < 0.0001:
 		fwd = Vector3.FORWARD
-	global_position = station.get_dock_position()
-	look_at(global_position + fwd.normalized(), Vector3.UP)
+	var dir := fwd.normalized()
+	var dock_pos: Vector3 = station.get_dock_position()
+	if is_inside_tree():
+		global_position = dock_pos
+		look_at(dock_pos + dir, Vector3.UP)
+	else:
+		transform = Transform3D(Basis.looking_at(dir, Vector3.UP), dock_pos)
 	if flight_effects != null:
 		flight_effects.clear_trails()
 	state_changed.emit(state)
