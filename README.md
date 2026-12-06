@@ -21,6 +21,7 @@ Graphics, audio and animations are all procedural: the project uses no external 
 - **Suit:** energy, oxygen, heat and acid wear.
 - **Emergency balloon:** deploys in flight and retracts the wings.
 - **World:** a 6.4 km wide corridor with 18 habitats (spires, catamarans, observatories and more), 75 organisms drifting with the wind (four trawler models, floater variants), weather cells with storms, lightning and drafts.
+- **Performance:** static details are baked into one mesh per material, materials and lights fade or are shared, and far habitats and organisms stop physics and secondary animation (nothing ever pops in). Draw calls on the spawn view dropped from about 3400 to 1650 (23 to 41 FPS on the dev machine).
 - **Collisions:** impacts with bounce and suit damage, plus sound, camera shake and visor flash cues.
 - **Cockpit:** gauges, radar, flight instruments and pause menu.
 

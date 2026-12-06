@@ -52,6 +52,19 @@ float fbm(vec2 p) {
 	return v;
 }
 
+// Dettaglio ad alta frequenza del fragment: solo 3 ottave (le altre sono sotto il pixel).
+// Normalizzato (0.96875 / 0.875) per mantenere media e contrasto dell'fBm a 5 ottave.
+float fbm_detail(vec2 p) {
+	float v = 0.0;
+	float amp = 0.5;
+	for (int i = 0; i < 3; i++) {
+		v += amp * value_noise(p);
+		p = p * 2.03 + vec2(17.1, 9.2);
+		amp *= 0.5;
+	}
+	return v * 1.1071;
+}
+
 // Altezza cumuliforme in [0, 1]: base fBm + cupole arrotondate (cresta del rumore "ridged"
 // invertito), cosi' la superficie non e' ne' piatta ne' a onde regolari.
 float cloud_relief(vec2 p) {
@@ -81,25 +94,30 @@ void vertex() {
 }
 
 void fragment() {
-	vec2 drift = vec2(TIME * wind_speed * wind_scale, TIME * 1.5);
-	vec2 p = (world_pos.xz - drift) * noise_scale;
-	float n = fbm(p);
-	float detail = fbm(p * 3.1 + vec2(TIME * 0.02, 0.0));
-	float density = smoothstep(1.0 - coverage, 1.0 - coverage + 0.35, n * 0.75 + detail * 0.35);
-	// Le cupole sono molto piu' dense delle valli: superficie scolpita e leggibile.
-	float relief_on = step(0.001, relief_height);
-	density = clamp(density * mix(1.0, 0.65 + 0.7 * crest_factor, relief_on), 0.0, 1.0);
-
-	// Valli e lati in ombra -> shadow_color pieno; creste soleggiate -> cloud_color schiarito (+22%).
-	float lit = clamp(detail * 0.4 + crest_factor * 0.45 + slope_light * 0.55 - 0.22, 0.0, 1.0);
-	vec3 col = mix(shadow_color.rgb, cloud_color.rgb, mix(clamp(detail * 1.2, 0.0, 1.0), lit, relief_on));
-	col = mix(col, min(cloud_color.rgb * 1.22, vec3(1.0)), crest_factor * slope_light * 0.45 * relief_on);
-
 	float dist = length(world_pos.xz - CAMERA_POSITION_WORLD.xz);
 	float far_fade = 1.0 - smoothstep(fade_distance * 0.6, fade_distance, dist);
 	float vertical = abs(CAMERA_POSITION_WORLD.y - world_pos.y);
 	float close_fade = smoothstep(0.0, near_fade, vertical);
+	if (far_fade * close_fade <= 0.001) {
+		// Fuori da fade_distance (o a filo del piano) ALPHA e' comunque 0: niente fBm per pixel.
+		ALBEDO = cloud_color.rgb;
+		ALPHA = 0.0;
+	} else {
+		vec2 drift = vec2(TIME * wind_speed * wind_scale, TIME * 1.5);
+		vec2 p = (world_pos.xz - drift) * noise_scale;
+		float n = fbm(p);
+		float detail = fbm_detail(p * 3.1 + vec2(TIME * 0.02, 0.0));
+		float density = smoothstep(1.0 - coverage, 1.0 - coverage + 0.35, n * 0.75 + detail * 0.35);
+		// Le cupole sono molto piu' dense delle valli: superficie scolpita e leggibile.
+		float relief_on = step(0.001, relief_height);
+		density = clamp(density * mix(1.0, 0.65 + 0.7 * crest_factor, relief_on), 0.0, 1.0);
 
-	ALBEDO = col;
-	ALPHA = clamp(density * opacity * far_fade * close_fade, 0.0, 1.0);
+		// Valli e lati in ombra -> shadow_color pieno; creste soleggiate -> cloud_color schiarito (+22%).
+		float lit = clamp(detail * 0.4 + crest_factor * 0.45 + slope_light * 0.55 - 0.22, 0.0, 1.0);
+		vec3 col = mix(shadow_color.rgb, cloud_color.rgb, mix(clamp(detail * 1.2, 0.0, 1.0), lit, relief_on));
+		col = mix(col, min(cloud_color.rgb * 1.22, vec3(1.0)), crest_factor * slope_light * 0.45 * relief_on);
+
+		ALBEDO = col;
+		ALPHA = clamp(density * opacity * far_fade * close_fade, 0.0, 1.0);
+	}
 }

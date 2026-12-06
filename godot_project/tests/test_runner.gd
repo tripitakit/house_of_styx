@@ -173,6 +173,10 @@ func _process(_delta: float) -> bool:
 		_run("launch_outward_from_habitats_in_scene", _test_launch_outward_scene)
 		_run("first_person_camera_in_scene", _test_first_person_scene)
 		_run("wing_damage_in_scene", _test_wing_damage_scene)
+		_run("scene_performance_budget", _test_scene_performance_budget)
+		_run("habitat_lod_physics_and_animation", _test_habitat_lod)
+		_run("organism_lod_physics_and_animation", _test_organism_lod)
+		_run("shared_materials_lights_and_detail_fade", _test_shared_materials_and_fade)
 		_finish()
 		return true
 	return false
@@ -854,12 +858,11 @@ func _test_new_habitat_styles() -> void:
 		_check((st.get("_spinners") as Array).size() >= int(expect[st_name][1]), "%s: elementi rotanti (%d)" % [st_name, (st.get("_spinners") as Array).size()])
 		var beacon_ok := {"colony_spire": Color(0.55, 0.95, 0.85), "colony_catamaran": Color(1.0, 0.82, 0.45), "colony_observatory": Color(0.75, 0.72, 1.0)}
 		_check((st.get("beacon_color") as Color).is_equal_approx(beacon_ok[st_name]), "%s: colore del faro" % st_name)
-		var brass := 0
-		for pair in _mesh_materials(st):
-			if (pair[1] as BaseMaterial3D).metallic >= 0.8:
-				brass += 1
-		_check(brass >= 10, "%s: parti metalliche steampunk (%d)" % [st_name, brass])
-		_check(st.find_children("*", "MeshInstance3D", true, false).size() >= 60, "%s: geometria ricca" % st_name)
+		# Ricchezza pre-bake (baked_*) e pochi draw call post-bake.
+		_check(st.baked_metallic_part_count >= 20, "%s: parti metalliche steampunk (%d)" % [st_name, st.baked_metallic_part_count])
+		_check(st.baked_part_count >= 60, "%s: geometria ricca (%d parti)" % [st_name, st.baked_part_count])
+		var post_bake := st.find_children("*", "MeshInstance3D", true, false).size()
+		_check(post_bake <= 25, "%s: <= 25 MeshInstance3D dopo il baking (%d)" % [st_name, post_bake])
 		st.free()
 	# Catamarano: due scafi gemelli a z = +-17 m.
 	var cat := HabitatStation.new()
@@ -1842,7 +1845,9 @@ func _test_steampunk_habitats() -> void:
 		var spinners: Array = st.get("_spinners")
 		if spinners.size() > 0:
 			with_spinners += 1
-		_check(_count_metallic(st, 0.6) >= 20, "%s con materiali metallici steampunk" % st.get("display_name"))
+		_check(int(st.get("baked_metallic_part_count")) >= 20, "%s con materiali metallici steampunk (%d pre-bake)" % [st.get("display_name"), int(st.get("baked_metallic_part_count"))])
+		_check(int(st.get("baked_part_count")) >= 60, "%s: geometria ricca pre-bake (%d)" % [st.get("display_name"), int(st.get("baked_part_count"))])
+		_check(st.find_children("*", "MeshInstance3D", true, false).size() <= 25, "%s: <= 25 MeshInstance3D dopo il baking" % st.get("display_name"))
 		_check(st.get_node_or_null("DockArea") != null and st.get_node_or_null("PadDetails") != null, "%s mantiene DockArea e dettagli pad" % st.get("display_name"))
 		if st.get("style") == "bio_trawler":
 			bio_found = true
@@ -1860,7 +1865,10 @@ func _test_steampunk_habitats() -> void:
 			continue
 		var s0 := spinners[0] as Node3D
 		var before := s0.transform.basis
+		var saved: Variant = st.get("lod_target")
+		st.set("lod_target", null)   # LOD spento: l'animazione e' sempre attiva
 		st.call("_process", 0.1)
+		st.set("lod_target", saved)
 		_check(not s0.transform.basis.is_equal_approx(before), "rotore animato in %s" % st.get("display_name"))
 
 
@@ -2246,8 +2254,9 @@ func _test_organisms_wind_scene() -> void:
 		if org.get("_weather") != null:
 			weathered += 1
 	_check(weathered == orgs.size(), "celle meteo passate a tutti gli organismi (%d/%d)" % [weathered, orgs.size()])
-	# Avanzano sottovento e trascinano tentacoli e reti all'indietro.
+	# Avanzano sottovento e trascinano tentacoli e reti all'indietro (LOD spento: animazione piena).
 	for org: Node3D in orgs:
+		org.set("lod_target", null)
 		var x0 := org.position.x + float(org.get("_wrap_shift_x"))
 		for i in range(20):
 			org.call("_process", 0.1)
@@ -2260,6 +2269,7 @@ func _test_organisms_wind_scene() -> void:
 				tz += (child as Node3D).rotation.z
 				n += 1
 		_check(n > 0 and tz / float(n) < -0.1, "%s: scia all'indietro (rot_z media %.3f)" % [org.name, tz / float(maxi(n, 1))])
+		org.set("lod_target", player)
 	# Ricircolo congelato con il pilota posato, ripreso dopo il decollo.
 	var org: Node3D = null
 	for o: Node3D in orgs:
@@ -3394,16 +3404,22 @@ func _test_physics_sync_scene() -> void:
 		_check(false, "Ecosystem e Habitats presenti")
 		return
 	var org := eco.get_child(0) as Node3D
+	# Senza lod_target la sincronizzazione e' sempre attiva (il LOD e' testato a parte).
+	org.set("lod_target", null)
 	org.call("_process", 0.5)
 	for nm in ["HullBody", "CrownBody"]:
 		var body := org.get_node_or_null(nm) as StaticBody3D
 		_check(body != null and _body_xform(body).origin.is_equal_approx(body.global_transform.origin)
 			and body.global_position.is_equal_approx(org.global_position), "%s/%s sincronizzato subito col physics server" % [org.name, nm])
 	var st := habitats.get_child(0) as Node3D
+	st.set("lod_target", null)
 	st.call("_process", 0.7)
 	for nm in ["HullBody", "PadBody"]:
 		var body := st.get_node_or_null(nm) as StaticBody3D
 		_check(body != null and _body_xform(body).is_equal_approx(body.global_transform), "%s/%s sincronizzato subito col physics server" % [st.name, nm])
+	var lod_player := _scene.get_node_or_null("Player")
+	org.set("lod_target", lod_player)
+	st.set("lod_target", lod_player)
 
 
 func _test_wing_collider_scene() -> void:
@@ -3694,6 +3710,17 @@ func _test_hull_colliders_scene() -> void:
 
 ## Porta il pilota in volo a `gap` metri (oltre il raggio del suo collider) dal punto `surface`
 ## lungo la normale `n`, con velocita' `speed` verso la superficie (+ `carry`), e avanza fino all'urto.
+## Esegue un frame minimo su habitat e organismi (il LOD fisico segue la nuova posizione del pilota).
+func _wake_obstacles(player: Node3D) -> void:
+	for group in ["Habitats", "Ecosystem"]:
+		var holder := _scene.get_node_or_null(group)
+		if holder == null:
+			continue
+		for n in holder.get_children():
+			n.call("_process", 0.0001)
+	_check(player != null, "pilota presente per il LOD fisico")
+
+
 func _fly_into(player: Node3D, surface: Vector3, n: Vector3, speed: float, carry: Vector3, captured: Array) -> void:
 	var suit: Variant = player.get("suit")
 	if int(player.get("state")) == 2:
@@ -3706,6 +3733,8 @@ func _fly_into(player: Node3D, surface: Vector3, n: Vector3, speed: float, carry
 	player.set("_impact_cooldown", 0.0)
 	player.set("balloon_active", false)
 	player.global_transform = Transform3D(Basis.looking_at(-n, Vector3.UP if absf(n.y) < 0.9 else Vector3.FORWARD), surface + n * 1.5)
+	# Come in gioco, gli ostacoli vicini riattivano la fisica al frame successivo al teletrasporto.
+	_wake_obstacles(player)
 	player.set("velocity", -n * speed + carry)
 	var before := captured.size()
 	for i in range(30):
@@ -4968,3 +4997,242 @@ func _test_wing_damage_scene() -> void:
 	player.call("launch")
 	_check(not collider.disabled, "decollo: collider ali riattivato")
 	player.call("respawn")
+
+
+# --- Ottimizzazione FPS: batching statico, materiali condivisi, luci e LOD ---------------
+
+func _count_render_load(node: Node, acc: Dictionary) -> void:
+	if node is MeshInstance3D:
+		acc["meshes"] = int(acc["meshes"]) + 1
+		var mo := (node as MeshInstance3D).material_override
+		if mo != null:
+			(acc["materials"] as Dictionary)[mo] = true
+	for c in node.get_children():
+		_count_render_load(c, acc)
+
+
+## Spec #8: la scena istanziata passa da 6887 MeshInstance3D / 2901 materiali unici (baseline misurata)
+## a un budget molto piu' basso. Habitat + ecosistema (i soli sottoalberi ottimizzati) restano entro
+## 85 materiali; Player e AtmosphereVisuals (373 mesh, 63 materiali) non fanno parte dello scope.
+func _test_scene_performance_budget() -> void:
+	var total := {"meshes": 0, "materials": {}}
+	_count_render_load(_scene, total)
+	var world := {"meshes": 0, "materials": {}}
+	for group in ["Habitats", "Ecosystem"]:
+		_count_render_load(_scene.get_node(group), world)
+	_check(int(total["meshes"]) <= 3000, "MeshInstance3D in scena <= 3000 (baseline 6887): %d" % int(total["meshes"]))
+	_check((total["materials"] as Dictionary).size() <= 160, "materiali unici in scena <= 160 (baseline 2901): %d" % (total["materials"] as Dictionary).size())
+	_check((world["materials"] as Dictionary).size() <= 85, "materiali unici di habitat + ecosistema <= 85: %d" % (world["materials"] as Dictionary).size())
+	_check(int(world["meshes"]) <= 2500, "mesh di habitat + ecosistema <= 2500: %d" % int(world["meshes"]))
+	var player := _scene.get_node("Player")
+	for st: Node3D in _scene.get_node("Habitats").get_children():
+		var n := st.find_children("*", "MeshInstance3D", true, false).size()
+		_check(n <= 25, "%s: <= 25 MeshInstance3D dopo il baking (%d)" % [st.name, n])
+		_check(int(st.get("baked_part_count")) >= 60 and int(st.get("baked_metallic_part_count")) >= 20,
+			"%s: ricchezza pre-bake (%d parti, %d metalliche)" % [st.name, int(st.get("baked_part_count")), int(st.get("baked_metallic_part_count"))])
+		_check(st.get("lod_target") == player, "%s: lod_target = pilota" % st.name)
+		var baked := st.find_children("BakedMesh_*", "MeshInstance3D", true, false)
+		_check(not baked.is_empty(), "%s: ha mesh fuse BakedMesh_*" % st.name)
+		for b: MeshInstance3D in baked:
+			# Zero pop-in: le mesh fuse restano visibili fino a far (8500 m).
+			_check(b.visibility_range_end == 0.0 and b.material_override != null and b.mesh.get_surface_count() >= 1,
+				"%s/%s: sempre visibile, un materiale" % [st.name, b.name])
+	for org: Node3D in _scene.get_node("Ecosystem").get_children():
+		_check(org.get("lod_target") == player, "%s: lod_target = pilota" % org.name)
+		var dome := org.get_node_or_null("Dome") as MeshInstance3D
+		_check(dome != null and dome.visibility_range_end == 0.0, "%s: Dome sempre visibile (niente pop-in)" % org.name)
+		_check(org.get_node_or_null("HullBody") != null and org.get_node_or_null("CrownBody") != null and org.get_node_or_null("DockArea") != null,
+			"%s: CrownBody, HullBody e DockArea intatti" % org.name)
+
+
+func _lod_target_at(pos: Vector3) -> Node3D:
+	var t := Node3D.new()
+	root.add_child(t)
+	t.global_position = pos
+	return t
+
+
+func _test_habitat_lod() -> void:
+	var st := HabitatStation.new()
+	st.configure({"id": "lod_hab", "name": "Lod Hab", "style": "colony_relay", "alt_km": 60.0, "pos_xz": Vector2(40000.0, 40000.0)}, 800.0)
+	root.add_child(st)
+	_check(st.lod_target == null and not st.get("_physics_sleeping"), "senza lod_target: tutto attivo")
+	var pad := st.get_node("PadBody") as StaticBody3D
+	var hull := st.get_node("HullBody") as StaticBody3D
+	var spinner := (st.get("_spinners") as Array)[0] as Node3D
+	var base: Vector3 = st.get("_base_position")
+	st.call("_process", 0.1)
+	_check(pad.collision_layer == 1 and hull.collision_layer == 1, "lod_target null: collision_layer = 1")
+	var before := spinner.transform.basis
+	st.call("_process", 0.1)
+	_check(not spinner.transform.basis.is_equal_approx(before), "lod_target null: spinner animati")
+	# Lontano (1500 m): niente fisica e niente animazioni CPU.
+	var target := _lod_target_at(base + Vector3(1500.0, 0.0, 0.0))
+	st.lod_target = target
+	var light := st.get("_beacon_light") as OmniLight3D
+	light.light_energy = 7.0
+	before = spinner.transform.basis
+	st.call("_process", 0.1)
+	_check(pad.collision_layer == 0 and hull.collision_layer == 0, "oltre 280 m: collision_layer = 0")
+	_check(bool(st.get("_physics_sleeping")), "_physics_sleeping attivo")
+	_check(spinner.transform.basis.is_equal_approx(before) and is_equal_approx(light.light_energy, 7.0), "oltre 900 m: spinner e faro sospesi")
+	# Fascia 280..900 m: fisica spenta, animazioni attive.
+	target.global_position = base + Vector3(500.0, 0.0, 0.0)
+	st.call("_process", 0.1)
+	_check(pad.collision_layer == 0 and hull.collision_layer == 0, "a 500 m: fisica ancora spenta")
+	_check(not spinner.transform.basis.is_equal_approx(before) and not is_equal_approx(light.light_energy, 7.0), "a 500 m: spinner e faro animati")
+	# Entro 280 m la fisica torna subito.
+	target.global_position = base + Vector3(120.0, 0.0, 0.0)
+	st.call("_process", 0.1)
+	_check(pad.collision_layer == 1 and hull.collision_layer == 1 and not bool(st.get("_physics_sleeping")), "entro 280 m: collision_layer torna 1")
+	# Target liberato: tutto attivo.
+	target.global_position = base + Vector3(3000.0, 0.0, 0.0)
+	st.call("_process", 0.1)
+	_check(pad.collision_layer == 0, "di nuovo lontano: fisica spenta")
+	target.free()
+	st.call("_process", 0.1)
+	_check(pad.collision_layer == 1 and hull.collision_layer == 1, "target non valido: tutto attivo")
+	st.free()
+
+
+func _test_organism_lod() -> void:
+	var eco := _scene.get_node("Ecosystem")
+	var spec: Dictionary = (eco.get_child(0) as Node).call("get_spec").duplicate()
+	spec["id"] = "lod_org"
+	var org := FloatingOrganismScript.new()
+	org.configure(spec, _scene.get("weather"))
+	root.add_child(org)
+	org.call("_process", 0.01)
+	var crown := org.get_node("CrownBody") as StaticBody3D
+	var hull := org.get_node("HullBody") as StaticBody3D
+	var tent := (org.get("_tentacles") as Array)[0] as Node3D
+	var sac := (org.get("_sacs") as Array)[0] as Node3D
+	_check(org.lod_target == null and crown.collision_layer == 1, "senza lod_target: tutto attivo")
+	var pos0 := org.position
+	# Lontano (1500 m): niente fisica, niente animazioni; la deriva resta fluida.
+	var target := _lod_target_at(org.position + Vector3(0.0, 0.0, 1500.0))
+	org.lod_target = target
+	var rot0 := tent.rotation
+	var scale0 := sac.scale
+	var last := org.position
+	var max_step := 0.0
+	var min_step := INF
+	for i in range(30):
+		org.call("_process", 1.0 / 30.0)
+		var step := org.position.distance_to(last)
+		max_step = maxf(max_step, step)
+		min_step = minf(min_step, step)
+		last = org.position
+		target.global_position = org.position + Vector3(0.0, 0.0, 1500.0)
+	_check(crown.collision_layer == 0 and hull.collision_layer == 0, "oltre 280 m: collision_layer = 0")
+	_check(tent.rotation.is_equal_approx(rot0) and sac.scale.is_equal_approx(scale0), "oltre 1100 m: tentacoli e sacche sospesi")
+	_check(org.position.distance_to(pos0) > 1.0 and min_step > 0.0, "oltre 1100 m: la deriva avanza ad ogni frame (%.3f m min/frame)" % min_step)
+	_check(max_step < 2.0 * min_step + 0.01, "deriva liscia, senza scatti (%.3f / %.3f)" % [min_step, max_step])
+	# Fascia media (700 m): animazioni a ~15 Hz, deriva ad ogni frame.
+	target.global_position = org.position + Vector3(0.0, 0.0, 700.0)
+	org.set("_anim_accum", 0.0)
+	rot0 = tent.rotation
+	var p1 := org.position
+	org.call("_process", 0.02)
+	_check(tent.rotation.is_equal_approx(rot0), "a 700 m: nessuna animazione prima di ANIM_MID_INTERVAL_S")
+	_check(not org.position.is_equal_approx(p1), "a 700 m: la deriva si aggiorna comunque ad ogni frame")
+	for i in range(3):
+		org.call("_process", 0.02)
+	_check(not tent.rotation.is_equal_approx(rot0), "a 700 m: animazione dopo ~0.066 s")
+	_check(crown.collision_layer == 0, "a 700 m: fisica spenta")
+	# Vicino (100 m): fisica attiva e animazione ad ogni frame.
+	target.global_position = org.position + Vector3(0.0, 0.0, 100.0)
+	rot0 = tent.rotation
+	org.call("_process", 0.01)
+	_check(crown.collision_layer == 1 and hull.collision_layer == 1 and not bool(org.get("_physics_sleeping")), "entro 280 m: collision_layer torna 1")
+	_check(not tent.rotation.is_equal_approx(rot0), "entro 450 m: animazione ad ogni frame")
+	# Pilota posato: sempre tutto attivo anche se il target e' lontano.
+	target.global_position = org.position + Vector3(0.0, 0.0, 3000.0)
+	org.set_pilot_docked(true)
+	rot0 = tent.rotation
+	org.call("_process", 0.01)
+	_check(crown.collision_layer == 1 and not tent.rotation.is_equal_approx(rot0), "con pilota posato il LOD e' ignorato")
+	org.set_pilot_docked(false)
+	# Meteo: lontano lo scarto decade senza query sample_flow.
+	org.set("_weather_offset", Vector3(6.0, 2.0, -3.0))
+	for i in range(60):
+		org.call("_process", 0.1)
+		target.global_position = org.position + Vector3(0.0, 0.0, 3000.0)
+	_check((org.get("_weather_offset") as Vector3).length() < 0.2, "oltre 1100 m lo scarto meteo decade verso zero")
+	target.free()
+	org.call("_process", 0.01)
+	_check(crown.collision_layer == 1, "target non valido: tutto attivo")
+	org.free()
+
+
+func _test_shared_materials_and_fade() -> void:
+	var a := HabitatStation.new()
+	a.configure({"id": "mat_a", "name": "A", "style": "colony_relay", "alt_km": 60.0, "pos_xz": Vector2(50000.0, 0.0)}, 800.0)
+	var b := HabitatStation.new()
+	b.configure({"id": "mat_b", "name": "B", "style": "colony_aerostat", "alt_km": 60.0, "pos_xz": Vector2(50000.0, 500.0)}, 800.0)
+	root.add_child(a)
+	root.add_child(b)
+	_check(a.call("_brass_mat") == b.call("_brass_mat") and a.call("_copper_mat") == b.call("_copper_mat")
+		and a.call("_copper_mat") != a.call("_iron_mat"), "ottone/rame condivisi tra stazioni, rame e ferro distinti")
+	_check(a.call("_mat", Color(0.1, 0.2, 0.3), 0.5, 0.1) == b.call("_mat", Color(0.1, 0.2, 0.3), 0.5, 0.1), "_mat: stessi parametri -> stessa istanza")
+	_check(a.call("_mat", Color(0.1, 0.2, 0.3), 0.5, 0.1) != a.call("_mat", Color(0.1, 0.2, 0.3), 0.6, 0.1), "_mat: parametri diversi -> istanze diverse")
+	_check(a.call("_emissive", Color.RED, 2.0) == b.call("_emissive", Color.RED, 2.0), "_emissive condiviso")
+	_check(a.call("_glass_mat") == b.call("_glass_mat") and a.call("_translucent", Color.GREEN) == b.call("_translucent", Color.GREEN), "vetro e traslucido condivisi")
+	_check(a.get("_beacon_material") != b.get("_beacon_material"), "il materiale del faro e' dedicato (emissione animata)")
+	# Luci con distance fade nativo.
+	var lights := 0
+	for st: Node3D in _scene.get_node("Habitats").get_children():
+		for l: OmniLight3D in st.find_children("*", "OmniLight3D", true, false):
+			lights += 1
+			_check(l.distance_fade_enabled and is_equal_approx(l.distance_fade_begin, HabitatStation.LIGHT_FADE_BEGIN_M)
+				and is_equal_approx(l.distance_fade_length, HabitatStation.LIGHT_FADE_LENGTH_M), "%s: luce con distance fade" % st.name)
+	for org: Node3D in _scene.get_node("Ecosystem").get_children():
+		for l: OmniLight3D in org.find_children("*", "OmniLight3D", true, false):
+			lights += 1
+			_check(l.distance_fade_enabled and is_equal_approx(l.distance_fade_begin, FloatingOrganismScript.LIGHT_FADE_BEGIN_M)
+				and is_equal_approx(l.distance_fade_length, FloatingOrganismScript.LIGHT_FADE_LENGTH_M), "%s: luce con distance fade" % org.name)
+	_check(lights >= 18 + 53, "luci di stazioni (18) e trawler (53 fari/gondole) coperte (%d)" % lights)
+	a.free()
+	b.free()
+	# Materiali condivisi tra organismi; dissolvenza solo su tentacoli e reti.
+	var orgs := _scene.get_node("Ecosystem").get_children()
+	_check(orgs[0].call("_mat", Color(0.3, 0.3, 0.3), 0.5, 0.2) == orgs[1].call("_mat", Color(0.3, 0.3, 0.3), 0.5, 0.2), "organismi: _mat condiviso")
+	_check(orgs[0].call("_opaque_organic", Color(0.5, 0.5, 0.5)) == orgs[1].call("_opaque_organic", Color(0.5, 0.5, 0.5)), "organismi: _opaque_organic condiviso")
+	for org: Node3D in orgs:
+		var knees: Array = org.get("_tentacle_knees")
+		var bends: Array = org.get("_knee_bends")
+		_check(bends.size() == knees.size(), "%s: _knee_bends parallelo a _tentacle_knees" % org.name)
+		for i in range(knees.size()):
+			_check((knees[i] as Node).get_meta("bend") == bends[i], "%s: bend %d coerente col meta" % [org.name, i])
+		var faded := 0
+		for pivot: Node3D in org.get("_tentacles"):
+			for mi: MeshInstance3D in pivot.find_children("*", "MeshInstance3D", true, false):
+				faded += 1
+				_check(mi.visibility_range_end == 1500.0 and mi.visibility_range_end_margin == 250.0
+					and mi.visibility_range_fade_mode == GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF,
+					"%s/%s: dissolvenza graduale nella foschia" % [org.name, mi.name])
+		_check(faded > 0, "%s: tentacoli/reti con dissolvenza (%d)" % [org.name, faded])
+		for nm in ["Dome", "HullBulge_0", "ArmoredHull", "Chamber_0", "BrigHull", "CoreSac", "CrownRing"]:
+			var big := org.get_node_or_null(nm) as MeshInstance3D
+			if big != null:
+				_check(big.visibility_range_end == 0.0, "%s/%s: mai nascosto" % [org.name, nm])
+	# Baking dei dettagli anonimi: nodi nominati intatti.
+	var floater: Node3D = null
+	var trawler: Node3D = null
+	for org: Node3D in orgs:
+		if floater == null and str(org.get("organism_kind")) == "wild_floater" and str(org.get("variant")) == "standard":
+			floater = org
+		if trawler == null and str(org.get("organism_kind")) == "trawler" and str(org.get("variant")) == "standard":
+			trawler = org
+	_check(floater != null and floater.get_node_or_null("BakedDetails_0") != null, "floater: BakedDetails_0 presente")
+	_check(trawler != null and trawler.get_node_or_null("BakedDetails_0") != null, "trawler: BakedDetails_0 presente")
+	for nm in ["Dome", "BellSkirt", "CoreSac", "CrownMembrane", "MarginLobe_0", "Tentacle_0", "Tentacle_0/Knee"]:
+		_check(floater != null and floater.get_node_or_null(nm) != null, "floater: %s intatto" % nm)
+	for nm in ["Dome", "HullBulge_0", "SideLobe_0", "Gondola", "Gondola/Porthole_0", "TailFin", "CopperTank_0", "CrownRing", "TrawlNet_0", "TrawlNet_0/Cage"]:
+		_check(trawler != null and trawler.get_node_or_null(nm) != null, "trawler: %s intatto" % nm)
+	for org: Node3D in [floater, trawler]:
+		var anon := 0
+		for c in org.get_children():
+			if c is MeshInstance3D and (str(c.name).begins_with("@") or str(c.name).begins_with("MeshInstance3D")):
+				anon += 1
+		_check(anon <= 4, "%s: poche mesh anonime residue (%d)" % [org.name, anon])

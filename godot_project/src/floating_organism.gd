@@ -54,6 +54,23 @@ const COPPER_COLOR: Color = Color(0.72, 0.38, 0.2)
 ## Velocita' di rotazione delle eliche del batiscafo (rad/s).
 const BATHY_PROP_SPEED: float = 3.2
 
+## LOD di prossimita' (il pilota e' lod_target): fisica entro PHYSICS_ACTIVE_RADIUS_M; animazioni
+## secondarie piene entro ANIM_NEAR_RADIUS_M, a ~15 Hz fino a ANIM_FAR_RADIUS_M, sospese oltre.
+## La deriva (position) si aggiorna sempre ad ogni frame: nessuno scatto visibile.
+const PHYSICS_ACTIVE_RADIUS_M: float = 280.0
+const ANIM_NEAR_RADIUS_M: float = 450.0
+const ANIM_FAR_RADIUS_M: float = 1100.0
+const ANIM_MID_INTERVAL_S: float = 0.066
+## Luci con dissolvenza nativa in distanza.
+const LIGHT_FADE_BEGIN_M: float = 180.0
+const LIGHT_FADE_LENGTH_M: float = 120.0
+## Tentacoli e reti sfumano nella foschia (VISIBILITY_RANGE_FADE_SELF): scafi e cupole mai.
+const DETAIL_FADE_END_M: float = 1500.0
+const DETAIL_FADE_MARGIN_M: float = 250.0
+const LOD_NEAR: int = 0
+const LOD_MID: int = 1
+const LOD_FAR: int = 2
+
 var organism_id: String = "organism"
 var display_name: String = "Wild Floater"
 var organism_kind: String = "wild_floater"   # "wild_floater" | "trawler"
@@ -87,6 +104,16 @@ var _wrap_shift_x: float = 0.0
 var _weather_offset: Vector3 = Vector3.ZERO
 var _weather_vel: Vector3 = Vector3.ZERO
 var _member_offset: Vector3 = Vector3.ZERO
+## Bersaglio del LOD (il pilota, impostato da Main). Se null tutto resta attivo ad ogni frame.
+var lod_target: Node3D = null
+## Piega a riposo di ogni snodo (parallela a _tentacle_knees): evita get_meta() ad ogni frame.
+var _knee_bends: Array[Vector2] = []
+var _lod_level: int = LOD_NEAR
+var _physics_sleeping: bool = false
+var _anim_accum: float = 0.0
+var _flow_accum: float = 0.0
+## Materiali condivisi tra tutti gli organismi (stessi parametri -> stessa istanza).
+static var _material_cache: Dictionary = {}
 
 
 func configure(spec: Dictionary, weather_system: WeatherSystemScript = null) -> void:
@@ -108,6 +135,10 @@ func configure(spec: Dictionary, weather_system: WeatherSystemScript = null) -> 
 	_weather_vel = Vector3.ZERO
 	has_docked_pilot = false
 	_time = 0.0
+	_lod_level = LOD_NEAR
+	# Fase deterministica: gli organismi non animano tutti nello stesso frame.
+	_anim_accum = float(absi(organism_id.hash()) % 1000) / 1000.0 * ANIM_MID_INTERVAL_S
+	_flow_accum = 0.0
 	_update_motion(0.0)
 
 
@@ -133,14 +164,29 @@ func _process(delta: float) -> void:
 	if is_nan(delta) or is_inf(delta) or delta <= 0.0:
 		return
 	_time += delta
+	_lod_level = _compute_lod_level()
 	_update_motion(delta)
-	# Respiro delle sacche interne; tentacoli e reti trascinati all'indietro dalla deriva,
-	# con un'oscillazione piu' viva quando il vento corre (la corona resta ferma).
+	if _lod_level == LOD_FAR:
+		return
+	# Il pilota posato non dipende dal LOD; vicino anima ad ogni frame, in fascia media a ~15 Hz.
+	for rotor in _rotors:
+		rotor.rotate_object_local(Vector3.FORWARD, delta * BATHY_PROP_SPEED)
+	if _beacon_light:
+		_beacon_light.light_energy = 1.4 + 1.2 * (0.5 + 0.5 * sin(_time * 2.6))
+	if _lod_level == LOD_MID:
+		_anim_accum += delta
+		if _anim_accum < ANIM_MID_INTERVAL_S:
+			return
+		_anim_accum = fmod(_anim_accum, ANIM_MID_INTERVAL_S)
+	_animate_secondary()
+
+
+## Respiro delle sacche interne; tentacoli e reti trascinati all'indietro dalla deriva,
+## con un'oscillazione piu' viva quando il vento corre (la corona resta ferma).
+func _animate_secondary() -> void:
 	var breath := sin(_time * BREATH_SPEED + float(_spec.get("bob_phase", 0.0)))
 	for s in _sacs:
 		s.scale = Vector3.ONE * (1.0 + 0.05 * breath)
-	for rotor in _rotors:
-		rotor.rotate_object_local(Vector3.FORWARD, delta * BATHY_PROP_SPEED)
 	var vel := get_drift_velocity()
 	var flat := Vector2(vel.x, vel.z)
 	var trail := wind_trail_angles(flat)
@@ -150,12 +196,28 @@ func _process(delta: float) -> void:
 		_tentacles[i].rotation = Vector3(trail.x + sin(ph) * TENTACLE_SWAY, 0.0, trail.y + cos(ph * 0.7) * TENTACLE_SWAY)
 	for i in range(_tentacle_knees.size()):
 		var kph := _time * speed_hz * 1.3 + float(i) * 0.9
-		var knee := _tentacle_knees[i]
-		var bend: Vector2 = knee.get_meta("bend", Vector2.ZERO)
-		knee.rotation = Vector3(bend.x + trail.x * 0.6 + sin(kph) * TENTACLE_SWAY * 1.4, 0.0,
+		var bend := _knee_bends[i]
+		_tentacle_knees[i].rotation = Vector3(bend.x + trail.x * 0.6 + sin(kph) * TENTACLE_SWAY * 1.4, 0.0,
 			bend.y + trail.y * 0.6 + cos(kph * 0.8) * TENTACLE_SWAY * 1.4)
-	if _beacon_light:
-		_beacon_light.light_energy = 1.4 + 1.2 * (0.5 + 0.5 * sin(_time * 2.6))
+
+
+## Livello di dettaglio in base alla distanza dal pilota (sempre pieno se posato o senza target).
+func _compute_lod_level() -> int:
+	if has_docked_pilot or lod_target == null or not is_instance_valid(lod_target) or not is_inside_tree():
+		return LOD_NEAR
+	var dist_sq := global_position.distance_squared_to(lod_target.global_position)
+	if dist_sq > ANIM_FAR_RADIUS_M * ANIM_FAR_RADIUS_M:
+		return LOD_FAR
+	if dist_sq > ANIM_NEAR_RADIUS_M * ANIM_NEAR_RADIUS_M:
+		return LOD_MID
+	return LOD_NEAR
+
+
+## True se i corpi statici devono stare nel PhysicsServer (entro 280 m, pilota posato o senza target).
+func _physics_active() -> bool:
+	if has_docked_pilot or lod_target == null or not is_instance_valid(lod_target) or not is_inside_tree():
+		return true
+	return global_position.distance_squared_to(lod_target.global_position) <= PHYSICS_ACTIVE_RADIUS_M * PHYSICS_ACTIVE_RADIUS_M
 
 
 ## Punto di aggancio del pilota: sopra la sommita' della cupola (stivali a filo corona).
@@ -187,25 +249,52 @@ func _update_motion(delta: float) -> void:
 		_wrap_shift_x = EcosystemModelScript.corridor_wrap_shift(raw_pos.x - _member_offset.x)
 	var base_pos := raw_pos - Vector3(_wrap_shift_x, 0.0, 0.0)
 	if _weather != null and delta > 0.0 and is_finite(delta):
-		# Correnti locali: l'organismo segue con ritardo uno scarto limitato (molla smorzata).
-		var flow := _weather.sample_flow(base_pos + _weather_offset, alt_km, _time)
-		var wd: Variant = flow.get("wind_delta", Vector3.ZERO)
-		var d: Vector3 = wd if (wd is Vector3 and (wd as Vector3).is_finite()) else Vector3.ZERO
-		var horiz := Vector2(d.x, d.z) * WEATHER_HORIZ_RESPONSE
-		if horiz.length() > WEATHER_MAX_HORIZ_M:
-			horiz = horiz.normalized() * WEATHER_MAX_HORIZ_M
-		var target := Vector3(horiz.x, clampf(d.y * WEATHER_VERT_RESPONSE, -WEATHER_MAX_VERT_M, WEATHER_MAX_VERT_M), horiz.y)
-		var old := _weather_offset
-		_weather_offset = old.lerp(target, clampf(delta * WEATHER_FOLLOW_RATE, 0.0, 1.0))
-		_weather_vel = (_weather_offset - old) / delta
+		match _lod_level:
+			LOD_FAR:
+				# Lontano: niente query meteo, lo scarto decade dolcemente (deriva sempre fluida).
+				var old := _weather_offset
+				_weather_offset = old.lerp(Vector3.ZERO, clampf(delta * WEATHER_FOLLOW_RATE, 0.0, 1.0))
+				_weather_vel = (_weather_offset - old) / delta
+				_flow_accum = 0.0
+			LOD_MID:
+				_flow_accum += delta
+				if _flow_accum >= ANIM_MID_INTERVAL_S:
+					_follow_weather(base_pos, _flow_accum)
+					_flow_accum = 0.0
+			_:
+				_follow_weather(base_pos, delta)
+				_flow_accum = 0.0
 	position = base_pos + _weather_offset
 	alt_km = EcosystemModelScript.ALTITUDE_MIN_KM + position.y / EcosystemModelScript.WORLD_Y_PER_KM
 	_sync_physics_bodies()
 
 
-## Il physics server riceve subito la nuova posizione dei corpi (corona e scafo).
+## Correnti locali: l'organismo segue con ritardo uno scarto limitato (molla smorzata).
+func _follow_weather(base_pos: Vector3, dt: float) -> void:
+	var flow := _weather.sample_flow(base_pos + _weather_offset, alt_km, _time)
+	var wd: Variant = flow.get("wind_delta", Vector3.ZERO)
+	var d: Vector3 = wd if (wd is Vector3 and (wd as Vector3).is_finite()) else Vector3.ZERO
+	var horiz := Vector2(d.x, d.z) * WEATHER_HORIZ_RESPONSE
+	if horiz.length() > WEATHER_MAX_HORIZ_M:
+		horiz = horiz.normalized() * WEATHER_MAX_HORIZ_M
+	var target := Vector3(horiz.x, clampf(d.y * WEATHER_VERT_RESPONSE, -WEATHER_MAX_VERT_M, WEATHER_MAX_VERT_M), horiz.y)
+	var old := _weather_offset
+	_weather_offset = old.lerp(target, clampf(dt * WEATHER_FOLLOW_RATE, 0.0, 1.0))
+	_weather_vel = (_weather_offset - old) / dt
+
+
+## Il physics server riceve subito la nuova posizione dei corpi (corona e scafo). Oltre
+## PHYSICS_ACTIVE_RADIUS_M i corpi escono dal PhysicsServer (collision_layer 0) e non si aggiornano.
 func _sync_physics_bodies() -> void:
 	if not is_inside_tree():
+		return
+	var active := _physics_active()
+	if active == _physics_sleeping:
+		_physics_sleeping = not active
+		for body in [_crown_body, _hull_body]:
+			if body != null and is_instance_valid(body):
+				(body as StaticBody3D).collision_layer = 1 if active else 0
+	if not active:
 		return
 	force_update_transform()
 	for body in [_crown_body, _hull_body]:
@@ -223,6 +312,9 @@ func _build() -> void:
 		_build_wild_floater()
 	_build_crown_dock()
 	_build_hull()
+	_bake_anonymous_static_details()
+	_merge_tentacle_parts()
+	_apply_detail_fade()
 
 
 ## Calotta emisferica opaca con la sommita' esattamente a crown_top_y (base a y = 0).
@@ -359,6 +451,7 @@ func _build_wild_floater() -> void:
 		_add_mesh(knee, _sphere(maxf(r * 0.014, 0.08)), tip_mat, Vector3(0.0, -lower_len, 0.0))
 		_tentacles.append(pivot)
 		_tentacle_knees.append(knee)
+		_knee_bends.append(bend)
 	match variant:
 		"crowned":
 			_add_floater_crowned()
@@ -495,6 +588,7 @@ func _build_trawler_standard() -> void:
 	gondola_light.light_energy = 1.2
 	gondola_light.omni_range = maxf(r * 0.9, 8.0)
 	gondola_light.position = Vector3(0.0, -gsize.y, 0.0)
+	_fade_light(gondola_light)
 	gondola.add_child(gondola_light)
 	# Quattro cavi di sospensione verso lo scafo.
 	var hang := absf(-h * 1.15 - hull_y) - r * 0.4
@@ -579,6 +673,7 @@ func _build_trawler_bathyscaphe() -> void:
 	dive_light.light_color = PORTHOLE_COLOR
 	dive_light.light_energy = 1.4
 	dive_light.omni_range = maxf(r * 0.9, 8.0)
+	_fade_light(dive_light)
 	bathy.add_child(dive_light)
 	var strut_top := hull_y - r * 0.5
 	var strut_bottom := bathy.position.y + sb
@@ -697,6 +792,7 @@ func _build_trawler_crown() -> void:
 	_beacon_light.omni_range = 40.0
 	_beacon_light.light_energy = 2.0
 	_beacon_light.position = Vector3(0.0, h + BEACON_HEIGHT, 0.0)
+	_fade_light(_beacon_light)
 	add_child(_beacon_light)
 
 
@@ -965,30 +1061,148 @@ func _box(box_size: Vector3) -> BoxMesh:
 
 
 func _mat(color: Color, roughness: float, metallic: float = 0.0) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = color
-	m.roughness = roughness
-	m.metallic = metallic
-	return m
+	var key := "m|%s|%.4f|%.4f" % [_color_key(color), roughness, metallic]
+	if not _material_cache.has(key):
+		var m := StandardMaterial3D.new()
+		m.albedo_color = color
+		m.roughness = roughness
+		m.metallic = metallic
+		_material_cache[key] = m
+	return _material_cache[key]
 
 
 func _emissive(color: Color, energy: float) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = color
-	m.emission_enabled = true
-	m.emission = color
-	m.emission_energy_multiplier = energy
-	return m
+	var key := "e|%s|%.4f" % [_color_key(color), energy]
+	if not _material_cache.has(key):
+		var m := StandardMaterial3D.new()
+		m.albedo_color = color
+		m.emission_enabled = true
+		m.emission = color
+		m.emission_energy_multiplier = energy
+		_material_cache[key] = m
+	return _material_cache[key]
 
 
 ## Pelle organica opaca: scrive nel depth buffer (niente pop-in dietro le nuvole).
 func _opaque_organic(color: Color, roughness: float = 0.78, rim_strength: float = 0.35) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = Color(color.r, color.g, color.b, 1.0)
-	m.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
-	m.cull_mode = BaseMaterial3D.CULL_DISABLED
-	m.roughness = roughness
-	m.rim_enabled = true
-	m.rim = rim_strength
-	m.rim_tint = 0.4
-	return m
+	var key := "o|%s|%.4f|%.4f" % [_color_key(color), roughness, rim_strength]
+	if not _material_cache.has(key):
+		var m := StandardMaterial3D.new()
+		m.albedo_color = Color(color.r, color.g, color.b, 1.0)
+		m.transparency = BaseMaterial3D.TRANSPARENCY_DISABLED
+		m.cull_mode = BaseMaterial3D.CULL_DISABLED
+		m.roughness = roughness
+		m.rim_enabled = true
+		m.rim = rim_strength
+		m.rim_tint = 0.4
+		_material_cache[key] = m
+	return _material_cache[key]
+
+
+static func _color_key(color: Color) -> String:
+	return "%.4f,%.4f,%.4f,%.4f" % [color.r, color.g, color.b, color.a]
+
+
+## Luce con dissolvenza nativa: oltre il fade non viene nemmeno inviata allo shader.
+func _fade_light(light: OmniLight3D) -> void:
+	light.distance_fade_enabled = true
+	light.distance_fade_begin = LIGHT_FADE_BEGIN_M
+	light.distance_fade_length = LIGHT_FADE_LENGTH_M
+
+
+## Cavi e tentacoli sottili sfumano nella foschia (mai di colpo); scafi e cupole restano visibili.
+func _apply_detail_fade() -> void:
+	for pivot in _tentacles:
+		for mi in pivot.find_children("*", "MeshInstance3D", true, false):
+			var g := mi as MeshInstance3D
+			g.visibility_range_end = DETAIL_FADE_END_M
+			g.visibility_range_end_margin = DETAIL_FADE_MARGIN_M
+			g.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
+
+
+# --- Static mesh baking ---------------------------------------------------------------
+
+## Fonde per materiale le micro-mesh statiche anonime (anelli, costolature, cavi, fasce, puntoni,
+## piastre, piloni del faro) in nodi BakedDetails_N. Restano intatti tutti i nodi nominati, le
+## sacche animate, i tentacoli/reti, i rotori e le mesh Porthole_*.
+func _is_anonymous(node: Node) -> bool:
+	var nm := String(node.name)
+	return nm.begins_with("@") or nm.begins_with("MeshInstance3D")
+
+
+func _bake_anonymous_static_details() -> void:
+	var groups: Dictionary = {}
+	for host: Node3D in [self, get_node_or_null("Gondola"), get_node_or_null("Bathysphere")]:
+		if host == null:
+			continue
+		for child in host.get_children():
+			var mi := child as MeshInstance3D
+			if mi == null or mi in _sacs or mi.material_override == null or mi.mesh == null:
+				continue
+			if not _is_anonymous(mi):
+				continue
+			if not groups.has(mi.material_override):
+				groups[mi.material_override] = [] as Array[MeshInstance3D]
+			(groups[mi.material_override] as Array[MeshInstance3D]).append(mi)
+	var index := 0
+	for mat: Material in groups.keys():
+		var members: Array[MeshInstance3D] = groups[mat]
+		if members.size() < 2:
+			continue
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for mi in members:
+			var xf := mi.transform
+			if mi.get_parent() != self:
+				xf = (mi.get_parent() as Node3D).transform * xf
+			for surf in range(mi.mesh.get_surface_count()):
+				st.append_from(mi.mesh, surf, xf)
+		var baked := MeshInstance3D.new()
+		baked.name = "BakedDetails_%d" % index
+		baked.mesh = st.commit()
+		baked.material_override = mat
+		add_child(baked)
+		index += 1
+		for mi in members:
+			mi.get_parent().remove_child(mi)
+			mi.free()
+
+
+## Dentro ogni snodo e ogni rete le parti anonime (gambo, sfere, punta, tela, peso) si fondono in
+## una sola mesh a piu' superfici, una per materiale: stesso aspetto, una draw call. I nodi
+## articolati (Tentacle_*, Knee, TrawlNet_*) e le gabbie nominate (Cage) restano intatti.
+func _merge_tentacle_parts() -> void:
+	var hosts: Array[Node3D] = []
+	for pivot in _tentacles:
+		hosts.append(pivot)
+	for knee in _tentacle_knees:
+		hosts.append(knee)
+	for host in hosts:
+		var by_mat: Dictionary = {}
+		var members: Array[MeshInstance3D] = []
+		for child in host.get_children():
+			var mi := child as MeshInstance3D
+			if mi == null or mi.material_override == null or mi.mesh == null or not _is_anonymous(mi):
+				continue
+			members.append(mi)
+			if not by_mat.has(mi.material_override):
+				by_mat[mi.material_override] = [] as Array[MeshInstance3D]
+			(by_mat[mi.material_override] as Array[MeshInstance3D]).append(mi)
+		if members.size() < 2:
+			continue
+		var merged := ArrayMesh.new()
+		for mat: Material in by_mat.keys():
+			var st := SurfaceTool.new()
+			st.begin(Mesh.PRIMITIVE_TRIANGLES)
+			for mi: MeshInstance3D in by_mat[mat]:
+				for surf in range(mi.mesh.get_surface_count()):
+					st.append_from(mi.mesh, surf, mi.transform)
+			st.commit(merged)
+			merged.surface_set_material(merged.get_surface_count() - 1, mat)
+		var node := MeshInstance3D.new()
+		node.name = "MergedParts"
+		node.mesh = merged
+		host.add_child(node)
+		for mi in members:
+			host.remove_child(mi)
+			mi.free()

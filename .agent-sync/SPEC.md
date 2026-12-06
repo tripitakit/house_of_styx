@@ -1,44 +1,37 @@
-# SPEC: Spazio Esplorabile Espanso, Nuovi Habitat d'Alta Quota Multi-Modello, Nuovi Trawlers di Altri Coureurs e Floater Sparsi
+# SPEC: Ottimizzazione FPS Senza Pop-in (Batching Statico, Cache Materiali, Distance Fade Luci, LOD Simulazione e Shader Nuvole)
+
+## Diagnosi Misurata (Baseline Attuale)
+Profilando `scenes/main.tscn` a runtime sono emersi 5 colli di bottiglia principali introdotti dall'espansione a `18` habitat e `75` organismi:
+1. **`6.887 MeshInstance3D` (`2.142` in `Habitats`, `4.370` in `Ecosystem`) con `6.871` mesh uniche e `2.901 StandardMaterial3D` duplicati:** ogni chiamata a `_brass_mat()`, `_iron_mat()`, `_opaque_organic()`, ecc. istanzia un nuovo materiale -> zero state-sorting/batching e ~6.800 draw call/frame anche per dettagli lontani 5 km.
+2. **`74 Light3D` (`18` su Habitat + `53` su Ecosistema + `2` Atmosfera) sempre attive senza `distance_fade`:** in Forward+ saturano il clustering luminoso soprattutto sui 4 strati nuvolosi alpha-blended (`5600x5600 m`).
+3. **`280 CollisionObject3D` (`582` shape) con `force_update_transform()` chiamato su tutte le `93` entità ad ogni frame di `_process`**, anche a `4.000 m` dal giocatore.
+4. **`93` loop `_process(delta)` pesanti in GDScript ad ogni frame:** tutti i `75` organismi aggiornano `scale` di `_sacs` (ricalcolo AABB nel `RenderingServer`), articolazioni dei tentacoli (`get_meta("bend")` per frame) e interrogano `weather.sample_flow(...)` su `13` celle meteo (`975` valutazioni/frame) anche quando sono lontanissimi.
+5. **Fragment shader `venus_cloud_layer.gdshader`:** esegue `10` ottave di `fbm` per pixel su `4` piani `5600x5600 m` anche fuori da `fade_distance` dove `ALPHA == 0`.
+
+*(Nota tecnica Blender vs Procedurale: un `.glb` di Blender migliora gli FPS solo perché unisce le parti statiche in 1 mesh multi-superficie per materiale con materiali condivisi. Con **Material Caching + Static Mesh Baking via `SurfaceTool`** alla fine di `_build()` otteniamo lo stesso identico abbattimento di draw call di un `.glb` statico senza introdurre asset binari vietati dal progetto e senza alcun pop-in visivo.)*
+
+---
 
 ## Obiettivo
-Ampliare in modo significativo la scala e la varietà del mondo esplorabile di Venere:
+Abbattere drasticamente draw call, materiali duplicati, luci attive, costo `PhysicsServer3D`, carico CPU `_process` e overdraw shader **senza alcuna transizione brusca né apparizione improvvisa di modelli (zero pop-in)**:
 
-1. **Spazio esplorabile più grande:**
-   - Raddoppiare quasi il corridoio di deriva dell'ecosistema in `EcosystemModel` da `[-1700, 1700]` (`3400 m`) a **`[-3200.0, 3200.0]`** (`CORRIDOR_SPAN_M = 6400.0`), estendendo anche la distribuzione Z nell'intervallo `[-2500, +2500] m`.
-   - Ampliare l'orizzonte visivo di `AtmosphereVisuals` (`CLOUD_PLANE_SIZE = 5600.0`, `CLOUD_SNAP_STEP_M = 87.5`, `BILLOW_SPAN_M = 1800.0`, `BILLOW_CLUSTER_COUNT = 36`, `BILLOW_LOWER_COUNT = 22`), `ChaseCamera.far = 8500.0`, e la portata del radar `RadarMinimap.RADAR_RANGE_M = 1400.0`.
-   - Aggiungere **4 nuove celle meteo** (`weather_cells` in JSON e `WeatherSystem.DEFAULT_CELLS`) nei quadranti esterni senza mai coprire il pad di alcun habitat.
-2. **Molti nuovi habitat della colonia di alta quota con modelli 3D diversi:**
-   - Aggiungere **3 nuovi stili architettonici** in `HabitatStation`:
-     - **`colony_spire`** (Guglia Solare Stratosferica verticalizzata: involucro lenticolare + torre reticolare + 3 eliche rotanti + 4 grandi ali solari radiali),
-     - **`colony_catamaran`** (Catamarano Aerostatico Twin-Hull: due scafi gemelli paralleli in z = `±17 m`, ponte/gondola centrale con oblò, traverse in ottone e doppie eliche),
-     - **`colony_observatory`** (Osservatorio Geodetico Giroscopico: cupola vetrata con anelli giroscopici rotanti, grande telescopio in ottone e cisterne inferiori),
-     tutti con `HullBody` rigorosamente fuori da `PAD_CLEAR_RADIUS = 10.5` sopra il pad.
-   - Aggiungere in `venus_atmosphere.json` **8 nuovi habitat della colonia di alta quota** (`58.6 .. 62.6 km`), distanziati `>= 500 m` tra loro nei nuovi settori esterni (`18` habitat totali, `14` ad alta quota `>= 58 km`, preservando invariati gli ID/posizioni/stili dei `10` habitat esistenti).
-3. **Nuovi trawlers di profondità di altri coureurs distanziati tra loro con modelli diversi:**
-   - Aggiungere il campo `"variant"` ai gruppi di `EcosystemModel` e a `FloatingOrganism`.
-   - Implementare in `FloatingOrganism` **4 modelli 3D opachi e ben riconoscibili di trawler**:
-     - `"standard"` (modello storico verde-ardesia *D'Aquillon / Saint-Laurent* invariato),
-     - `"bathyscaphe"` (draga-batiscafo corazzata blu-petrolio con batisfera inferiore vetrata/illuminata, doppie eliche laterali e gabbie pesanti),
-     - `"siphonophore"` (convoglio bio-ingegnerizzato allungato multi-campana con 4 camere assiali e pinne membranose laterali opache),
-     - `"dredge_brig"` (brigantino draga con vela-deflettore dorsale e grandi sacche-bilanciere outrigger distanziate su tralicci).
-   - Aggiungere in `venus_atmosphere.json` **5 nuove mandrie di profondità di altri coureurs** (*Tremblay*, *Maréchal*, *Bouchard*, *Desrosiers*, *Vaillancourt*, quote `45.6 .. 47.0 km`, distanziate tra loro e dalle esistenti usando i nuovi modelli `"bathyscaphe"`, `"siphonophore"`, `"dredge_brig"` -> `10` mandrie / `31` trawlers totali).
-4. **Altri floater sparsi (solitari e branchi) nel nuovo spazio:**
-   - Aggiungere **8 nuovi `solo_floaters`** sparsi a quote e quadranti diversi (`15` solitari totali) e **2 nuovi `floater_flocks`** (`7` branchi / `29` membri totali), con variante visiva opzionale opaca (`"standard"`, `"crowned"`, `"lantern"`) compatibile con `CrownBody` / `HullBody`.
-   - Totale organismi nel mondo espanso: **`75`** (`44 + 15 + 8 + 8`).
+1. **Condivisione globale dei materiali (`< 80` materiali totali invece di `2.901`)** in `HabitatStation` e `FloatingOrganism`.
+2. **Static Mesh Baking (`SurfaceTool`) dei dettagli rigidi** a fine `_build()` in `HabitatStation` e dei micro-dettagli anonimi statici in `FloatingOrganism`, riducendo i `MeshInstance3D` totali della scena da **`6.887` a `<= 2.200`** (mantenendo invariata al 100% la resa visiva a ogni distanza e tutti i nodi nominati!).
+3. **Distance Fade nativo e morbido su tutte le `OmniLight3D` di stazioni e organismi** (`distance_fade_enabled = true`) + **Visibility Range con dissolvenza graduale (`VISIBILITY_RANGE_FADE_SELF`)** solo sugli accessori filiformi (`Tentacle_*`, `TrawlNet_*`) oltre `1.400..1.700 m` nella foschia, mentre scafi, cupole e habitat restano visibili fino a `8.500 m`.
+4. **LOD di prossimità per Fisica e Animazione CPU (`lod_target: Node3D`):**
+   - `force_update_transform()` e `collision_layer` dei corpi statici attivi solo entro `PHYSICS_ACTIVE_RADIUS_M = 280.0` dal pilota (o se `lod_target == null`, per compatibilità 100% con i test unitari isolati!).
+   - Posizione di deriva degli organismi aggiornata sempre in modo fluido, ma animazioni secondarie (`_sacs` scale, tentacoli, rotori) e query meteo `weather.sample_flow` rallentate a `15 Hz` tra `450..1100 m` e sospese oltre `1100 m` (e `_spinners` degli habitat sospesi oltre `900 m`).
+5. **Ottimizzazione `venus_cloud_layer.gdshader`:** early-out quando `far_fade * close_fade <= 0.001` e `fbm_detail` a `3` ottave invece di `5` per il dettaglio ad alta frequenza.
 
 ---
 
 ## File coinvolti
 
 ### File applicativi
-- `godot_project/data/venus_atmosphere.json`
-- `godot_project/src/ecosystem_model.gd`
-- `godot_project/src/weather_system.gd`
 - `godot_project/src/habitat_station.gd`
 - `godot_project/src/floating_organism.gd`
-- `godot_project/src/atmosphere_visuals.gd`
-- `godot_project/src/chase_camera.gd`
-- `godot_project/src/radar_minimap.gd`
+- `godot_project/src/main.gd`
+- `godot_project/shaders/venus_cloud_layer.gdshader`
 
 ### File di test
 - `godot_project/tests/test_runner.gd`
@@ -48,98 +41,128 @@ Ampliare in modo significativo la scala e la varietà del mondo esplorabile di V
 
 ## Architettura & Interfacce
 
-### 1. Corridoio, Camera, Radar e Nuvole
-- `EcosystemModel`:
-  - `CORRIDOR_X_MIN = -3200.0`, `CORRIDOR_X_MAX = 3200.0`, `CORRIDOR_SPAN_M = 6400.0`.
-- `ChaseCamera` (`godot_project/src/chase_camera.gd`): `far = 8500.0`.
-- `RadarMinimap` (`godot_project/src/radar_minimap.gd`): `RADAR_RANGE_M = 1400.0`.
-- `AtmosphereVisuals` (`godot_project/src/atmosphere_visuals.gd`):
-  - `CLOUD_PLANE_SIZE = 5600.0`, `CLOUD_SNAP_STEP_M = 87.5`, `CLOUD_SUBDIVISIONS = 64` (`CLOUD_MESH_SIZE_M = 87.5 * 65`).
-  - `BILLOW_SPAN_M = 1800.0`, `BILLOW_CLUSTER_COUNT = 36`, `BILLOW_LOWER_COUNT = 22`.
+### 1. `HabitatStation` (`godot_project/src/habitat_station.gd`)
+- **Costanti LOD e Luci:**
+  ```gdscript
+  const PHYSICS_ACTIVE_RADIUS_M: float = 280.0
+  const ANIM_ACTIVE_RADIUS_M: float = 900.0
+  const LIGHT_FADE_BEGIN_M: float = 350.0
+  const LIGHT_FADE_LENGTH_M: float = 200.0
+  ```
+- **Campi nuovi:**
+  - `var lod_target: Node3D = null` (impostato da `main.gd` al pilota; se `null`, fisica e animazioni restano sempre attive).
+  - `var baked_part_count: int = 0` e `var baked_metallic_part_count: int = 0`: contano quante `MeshInstance3D` (e quante con `metallic >= 0.6` / `>= 0.8`) componevano la stazione prima del baking statico, così i test di ricchezza geometrica steampunk restano verificabili con esattezza!
+  - `var _physics_sleeping: bool = false`
+- **Cache statica dei materiali (`static var _material_cache: Dictionary = {}`):**
+  - `_mat(color, roughness, metallic)`, `_emissive(color, energy)`, `_translucent(color)`, `_brass_mat()`, `_copper_mat()`, `_iron_mat()`, `_glass_mat()` restituiscono istanze condivise dal dizionario `_material_cache` (chiave stringa deterministica sui parametri). **Eccezione:** `_beacon_material` in `_build_beacon()` usa `StandardMaterial3D` dedicato perché la sua `emission_energy_multiplier` viene modulata nel tempo.
+- **Distance Fade su `_beacon_light`:**
+  - In `_build_beacon()`:
+    ```gdscript
+    _beacon_light.distance_fade_enabled = true
+    _beacon_light.distance_fade_begin = LIGHT_FADE_BEGIN_M
+    _beacon_light.distance_fade_length = LIGHT_FADE_LENGTH_M
+    ```
+- **Static Mesh Baking (`_bake_static_meshes()`) chiamato alla fine di `_build()`:**
+  - Raccoglie tutte le `MeshInstance3D` discendenti di `self` **tranne**:
+    1. Quelle che hanno un antenato in `_spinners` (devono ruotare!);
+    2. La sfera del faro che usa `_beacon_material`.
+  - Salva prima `baked_part_count` (totale `MeshInstance3D` della stazione prima del bake, incluse quelle degli spinner) e `baked_metallic_part_count` (numero di mesh pre-bake con materiale `metallic >= 0.6`).
+  - Raggruppa le `MeshInstance3D` statiche per istanza di `Material` (`mi.material_override`). Per ciascun gruppo con almeno 2 mesh, usa `SurfaceTool`:
+    ```gdscript
+    var st := SurfaceTool.new()
+    st.begin(Mesh.PRIMITIVE_TRIANGLES)
+    for mi in group:
+        var rel_xform := global_or_local_transform_relative_to_self(mi)
+        for s in range(mi.mesh.get_surface_count()):
+            st.append_from(mi.mesh, s, rel_xform)
+    var baked := st.commit()
+    ```
+    Crea un nodo `MeshInstance3D` figlio di `self` (`name = "BakedMesh_%d"`), assegna `mesh = baked` e `material_override = mat`, e rimuove (`free()`) le singole micro-mesh originali (lasciando intatti i nodi contenitore `PadDetails`, `DockArea`, `PadBody`, `HullBody`!).
+    *(Attenzione alle trasformazioni relative prima dell'ingresso nell'albero: calcolare la trasformazione relativa risalendo i genitori da `mi` fino a `self` tramite `xf = p.transform * xf`, così funziona sia dentro che fuori dal `SceneTree`!)*
+- **LOD in `_process(delta)` e `_sync_physics_bodies()`:**
+  - Se `lod_target != null and is_instance_valid(lod_target)`:
+    - Calcolare `dist_sq := _base_position.distance_squared_to(lod_target.global_position)`.
+    - **Fisica:** `var near_phys := dist_sq <= PHYSICS_ACTIVE_RADIUS_M * PHYSICS_ACTIVE_RADIUS_M`. Se `near_phys`: se `_physics_sleeping`, riabilitare `collision_layer = 1` su `_pad_body` e `_hull_body` e mettere `_physics_sleeping = false`; eseguire `_sync_physics_bodies()`. Se `not near_phys`: se `not _physics_sleeping`, impostare `collision_layer = 0` su `_pad_body` e `_hull_body` e `_physics_sleeping = true`, saltando `force_update_transform()`!
+    - **Animazione:** eseguire la rotazione di `_spinners` e la modulazione di `_beacon_light` solo se `dist_sq <= ANIM_ACTIVE_RADIUS_M * ANIM_ACTIVE_RADIUS_M`.
+  - Se `lod_target == null`: comportamento invariato (tutto attivo, `collision_layer = 1`, `_sync_physics_bodies()` eseguito).
 
-### 2. Nuovi Stili di `HabitatStation` (`godot_project/src/habitat_station.gd`)
-In `_build()` ed `_build_hull()` supportare, oltre a `"bio_trawler"`, `"colony_relay"`, `"colony_aerostat"`, `"frontier_aerostat"`:
+### 2. `FloatingOrganism` (`godot_project/src/floating_organism.gd`)
+- **Costanti LOD, Luci e Dissolvenza Morbida:**
+  ```gdscript
+  const PHYSICS_ACTIVE_RADIUS_M: float = 280.0
+  const ANIM_NEAR_RADIUS_M: float = 450.0
+  const ANIM_FAR_RADIUS_M: float = 1100.0
+  const ANIM_MID_INTERVAL_S: float = 0.066
+  const LIGHT_FADE_BEGIN_M: float = 180.0
+  const LIGHT_FADE_LENGTH_M: float = 120.0
+  const DETAIL_FADE_END_M: float = 1500.0
+  const DETAIL_FADE_MARGIN_M: float = 250.0
+  ```
+- **Cache statica dei materiali (`static var _material_cache: Dictionary = {}`):**
+  - `_mat(...)`, `_emissive(...)`, `_opaque_organic(...)` riusano i `StandardMaterial3D` da `_material_cache`.
+- **Sostituzione di `get_meta("bend")` nel loop `_process`:**
+  - Aggiungere `var _knee_bends: Array[Vector2] = []` popolato in `_build_wild_floater()` insieme a `_tentacle_knees` (pur mantenendo `knee.set_meta("bend", bend)` per retrocompatibilità).
+- **Distance Fade su tutte le `OmniLight3D` (`_beacon_light`, `gondola_light`, `dive_light`):**
+  - `light.distance_fade_enabled = true`
+  - `light.distance_fade_begin = LIGHT_FADE_BEGIN_M`
+  - `light.distance_fade_length = LIGHT_FADE_LENGTH_M`
+- **Dissolvenza graduale (`VISIBILITY_RANGE_FADE_SELF`) sui micro-dettagli filiformi:**
+  - Sulle `MeshInstance3D` figlie dei pivot in `_tentacles` (`Tentacle_*`, `TrawlNet_*`, incluse `Knee` e `Cage`), impostare:
+    ```gdscript
+    mi.visibility_range_end = DETAIL_FADE_END_M
+    mi.visibility_range_end_margin = DETAIL_FADE_MARGIN_M
+    mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
+    ```
+    Così cavi e tentacoli sottili sfumano dolcemente nella nebbia tra `1250 m` e `1500 m` senza mai sparire di colpo, mentre `Dome`, scafi, camere e lobi restano visibili fino a `8500 m`!
+- **Baking dei soli dettagli statici non nominati (`_bake_anonymous_static_details()`):**
+  - A fine `_build()`, raccogliere i figli diretti di `self` (e di `Gondola` / `Bathysphere` che **non** iniziano con `"Porthole_"`) che sono `MeshInstance3D`, **non** sono in `_sacs`, **non** discendono da `_tentacles` o `_rotors`, e il cui nome inizia con `@` o `MeshInstance3D` (cioè le mesh anonime: anelli d'ottone, costolature, cavi, fasce scafo, puntoni, piastre, piloni faro!).
+  - Fonderle per materiale con `SurfaceTool.append_from(...)` in nodi `BakedDetails_%d` figli di `self` con lo stesso `material_override`, liberando (`free()`) le micro-mesh anonime originali.
+  - **Tutti i nodi nominati** (`Dome`, `BellSkirt`, `CoreSac`, `CrownMembrane`, `CrownRing`, `HullBulge_*`, `SideLobe_*`, `Gondola`, `Porthole_*`, `TailFin`, `CopperTank_*`, `ArmoredHull`, `Bathysphere`, `Chamber_*`, `SideFin_*`, `BrigHull`, `DeflectorSail`, `Outrigger_*`, `MarginLobe_*`, `GoldCrest_*`, `CrestSac_*`, `RimLantern_*`, `Tentacle_*`, `Knee`, `TrawlNet_*`, `Cage`, `Rotor_*`, `CrownBody`, `HullBody`, `DockArea`) **restano intatti al 100%!**
+- **LOD di Simulazione e Fisica (`var lod_target: Node3D = null`):**
+  - In `_update_motion(delta)` e `_process(delta)`:
+    - Se `lod_target != null and is_instance_valid(lod_target)` e `not has_docked_pilot`:
+      - Calcolare la distanza `dist_sq` dal `lod_target.global_position`.
+      - **Oltre `ANIM_FAR_RADIUS_M` (`> 1100 m`):** in `_update_motion`, saltare `_weather.sample_flow(...)` facendo decadere dolcemente `_weather_offset = _weather_offset.lerp(Vector3.ZERO, clampf(delta * WEATHER_FOLLOW_RATE, 0.0, 1.0))` e aggiornare comunque `position` ogni frame (movimento 100% liscio nel cielo!). In `_process`, saltare animazioni di `_sacs`, `_tentacles`, `_tentacle_knees`, `_rotors`, `_beacon_light`.
+      - **Fascia media (`450..1100 m`):** aggiornare `position` ogni frame, ma eseguire `sample_flow` e le animazioni di `_sacs`, `_tentacles`, `_tentacle_knees` solo ogni `ANIM_MID_INTERVAL_S` (`~15 Hz`, con accumulatore sfasato deterministicamente).
+      - **Fisica (`_sync_physics_bodies()`):** entro `PHYSICS_ACTIVE_RADIUS_M` (`<= 280 m`, o `has_docked_pilot`): `collision_layer = 1` su `_crown_body` e `_hull_body` ed esegue `force_update_transform()`. Oltre `280 m`: imposta una sola volta `collision_layer = 0` e salta `force_update_transform()`!
+    - Se `lod_target == null` o `has_docked_pilot`: tutto attivo ad ogni frame come prima!
 
-- **`"colony_spire"`:**
-  - `beacon_color = Color(0.55, 0.95, 0.85)`.
-  - Visual: guscio lenticolare avorio/ottone a `Vector3(-28.0, 34.0, 0.0)` scala `(24.0, 10.0, 24.0)`, alta torre reticolare in ferro/ottone (`x = -28.0`), 4 ali solari radiali blu-indaco, 3 eliche controrotanti (`_add_propeller`), passerella verso il pad (`x = -12.0`).
-  - Collider `_build_hull()`:
-    - `_cylinder_shape(14.0, 10.0)` a `Vector3(-28.0, 34.0, 0.0)` (calotta lenticolare, distanza minima da origine XZ >= `28 - 14 = 14 > 10.5`),
-    - `_cylinder_shape(5.5, 28.0)` a `Vector3(-28.0, 15.0, 0.0)` (torre centrale),
-    - `_box_shape(Vector3(10.0, 4.0, 10.0))` a `Vector3(-28.0, 2.0, 0.0)` (piattaforma/serbatoi alla base della torre).
-- **`"colony_catamaran"`:**
-  - `beacon_color = Color(1.0, 0.82, 0.45)`.
-  - Visual: due scafi dirigibili paralleli in tela crema-perla (`z = -17.0` e `z = +17.0`, `Vector3(-30.0, 26.0, ±17.0)`, scala `(32.0, 11.0, 11.0)`), tre ponti-trave trasversali in ferro/ottone, gondola centrale sospesa a `Vector3(-28.0, 3.0, 0.0)` con `_add_portholes`, doppie eliche poppiere (`_add_propeller`), passerella verso il pad.
-  - Collider `_build_hull()`:
-    - Per `z in [-17.0, 17.0]`: `_capsule_shape(10.5, 62.0)` a `Vector3(-30.0, 26.0, z)` ruotato su Z (`r90`),
-    - `_box_shape(Vector3(16.0, 5.0, 12.0))` a `Vector3(-28.0, 3.0, 0.0)` (gondola centrale; distanza da origine XZ `28 - 8 = 20 > 10.5`).
-    - Nota sicurezza `PAD_CLEAR_RADIUS`: le due capsule a `y = 26, r = 10.5` arrivano min a `y = 15.5` (quindi sempre sopra `y = 11.0`), e la gondola e' a `x <= -20.0`!
-- **`"colony_observatory"`:**
-  - `beacon_color = Color(0.75, 0.72, 1.0)`.
-  - Visual: cupola geodetica superiore vetrata e dorata a `Vector3(-30.0, 24.0, 0.0)` (`radius = 12.0`), corpo cilindrico in ferro/ottone (`y = 9.0`), due grandi anelli giroscopici rotanti concentrici (`_add_spinner` + torus d'ottone), grande telescopio tubolare in ottone inclinato, passerella e cisterne inferiori in rame.
-  - Collider `_build_hull()`:
-    - `_sphere_shape(12.5)` a `Vector3(-30.0, 24.0, 0.0)`,
-    - `_cylinder_shape(7.5, 16.0)` a `Vector3(-30.0, 9.0, 0.0)` (distanza minima da `(0,0)` in XZ = `30 - 12.5 = 17.5 > 10.5`).
+### 3. `Main` (`godot_project/src/main.gd`)
+- In `_spawn_habitats()` / `_ready()` (dopo aver referenziato `player`): impostare `station.set("lod_target", player)` su tutte le `stations` e `org.set("lod_target", player)` su tutti gli `organisms`.
 
-### 3. Varianti di `EcosystemModel` e Nuovi Modelli di Trawlers / Floaters (`ecosystem_model.gd`, `floating_organism.gd`)
-In `EcosystemModel._make(...)`:
-- Aggiungere `"variant": str(src.get("variant", "standard"))` (usabile per gruppi trawler, solo floaters e branchi).
-In `FloatingOrganism`:
-- Nuovo campo `var variant: String = "standard"` letto in `configure()` con `variant = str(spec.get("variant", "standard"))`.
-- In `_build_trawler()`:
-  - Disporre in base a `variant`:
-    - `"bathyscaphe"` -> `_build_trawler_bathyscaphe()`
-    - `"siphonophore"` -> `_build_trawler_siphonophore()`
-    - `"dredge_brig"` -> `_build_trawler_dredge_brig()`
-    - `"standard"` (o default) -> `_build_trawler_standard()` (mantiene integralmente le attuali mesh verde-ardesia, lobi, gondola, cisterne rame, tailfin e gabbie per retrocompatibilità!).
-  - Costanti colore dedicate (rigorosamente **opache**, `_opaque_organic`, zero `TRANSPARENCY_ALPHA`):
-    - `TRAWLER_BATHY_SKIN = Color(0.16, 0.27, 0.34)` (blu-ardesia corazzato da abisso)
-    - `TRAWLER_SIPHON_SKIN = Color(0.32, 0.36, 0.20)` / sacche `Color(0.58, 0.44, 0.22)` (bio-convoglio ocra-bronzo)
-    - `TRAWLER_BRIG_SKIN = Color(0.20, 0.32, 0.26)` (brigantino verde abissale con vela-deflettore d'ottone)
-  - Tutti i modelli costruiscono sempre `_add_dome(...)` centrato a `y = 0 .. crown_top_y` + `CrownRing` + faro e reti in `_tentacles` + eventuale rotore se animato, così `CrownBody`, `DockArea` e `_build_hull()` restano coerenti al 100%!
-  - Per `_build_hull()` in `FloatingOrganism`: per `"dredge_brig"` o `"siphonophore"` usare comunque primitive rigorosamente sotto `top_limit := crown_top_y - CROWN_BODY_THICKNESS - 0.05` (mantenendo `test_organism_hull_below_crown_replica` sempre valido!).
-- In `_build_wild_floater()`:
-  - Mantiene tutto il nucleo esistente (`Dome`, `BellSkirt`, `MarginLobe_*`, `CoreSac`, `CrownMembrane`, `Tentacle_*` con `Knee`) e aggiunge dettagli opachi opzionali se `variant == "crowned"` (creste radiali dorate in rilievo + seconda corona di sacche) o `variant == "lantern"` (sfere bioluminescenti extra lungo il bordo + nucleo costolato), preservando `CrownBody` e tutti i nomi nodi attesi dai test.
-
-### 4. Nuovi Dati in `godot_project/data/venus_atmosphere.json` (e `DEFAULT_CELLS` in `weather_system.gd`)
-1. **8 nuovi `habitats`** (tutti di alta quota `>= 58.6 km`, ben distanziati tra loro >= 500 m e da tutti i 10 esistenti):
-   - `fleche_val_dor` (`"Fleche Val-d'Or"`, `alt_km: 58.6`, `pos_xz: [2150.0, -720.0]`, `style: "colony_spire"`)
-   - `catamaran_lac_st_jean` (`"Catamaran Lac-Saint-Jean"`, `alt_km: 60.2`, `pos_xz: [-2250.0, -580.0]`, `style: "colony_catamaran"`)
-   - `observatoire_charlevoix` (`"Observatoire Charlevoix"`, `alt_km: 62.4`, `pos_xz: [1650.0, -1850.0]`, `style: "colony_observatory"`)
-   - `aiguille_saguenay` (`"Aiguille du Saguenay"`, `alt_km: 59.8`, `pos_xz: [-1550.0, -2100.0]`, `style: "colony_spire"`)
-   - `catamaran_rimouski` (`"Catamaran Rimouski"`, `alt_km: 61.0`, `pos_xz: [2480.0, 1280.0]`, `style: "colony_catamaran"`)
-   - `observatoire_tadoussac` (`"Observatoire Tadoussac"`, `alt_km: 62.6`, `pos_xz: [-1880.0, 1620.0]`, `style: "colony_observatory"`)
-   - `tour_magog` (`"Tour de Magog"`, `alt_km: 58.9`, `pos_xz: [640.0, 1980.0]`, `style: "colony_spire"`)
-   - `catamaran_ungava` (`"Catamaran Ungava"`, `alt_km: 61.8`, `pos_xz: [-2680.0, 320.0]`, `style: "colony_catamaran"`)
-2. **5 nuovi `trawler_groups` di altri coureurs** (profondità `45.6 .. 47.0 km`, distanziati > 700 m tra loro):
-   - `herd_tremblay_abysse` (`"Tremblay Abyssal Rig"`, `alt_km: 45.6`, `center_xz: [-1480.0, -1420.0]`, `variant: "dredge_brig"`, 3 membri)
-   - `herd_marechal_fosse` (`"Marechal Bathyscaphe Fleet"`, `alt_km: 46.2`, `center_xz: [1820.0, 1460.0]`, `variant: "bathyscaphe"`, 3 membri)
-   - `herd_bouchard_derive` (`"Bouchard Siphonophore Convoy"`, `alt_km: 47.0`, `center_xz: [-2360.0, 1340.0]`, `variant: "siphonophore"`, 3 membri)
-   - `herd_desrosiers_soufre` (`"Desrosiers Sulphur Dredgers"`, `alt_km: 45.8`, `center_xz: [2320.0, -1380.0]`, `variant: "dredge_brig"`, 3 membri)
-   - `herd_vaillancourt_styx` (`"Vaillancourt Deep Watch"`, `alt_km: 46.8`, `center_xz: [480.0, -2180.0]`, `variant: "bathyscaphe"`, 3 membri)
-3. **8 nuovi `solo_floaters` + 2 nuovi `floater_flocks`** nei settori esterni (`alt_km` 49.6 .. 61.2 km, tutti i centri nel corridoio `[-3200, 3200)` e Z in `[-2500, 2500]`).
-4. **4 nuove `weather_cells`** (sia in `venus_atmosphere.json` sia in `WeatherSystem.DEFAULT_CELLS`, verificando che NESSUNA cella copra il pad di alcun habitat entro `radius_m + 20 m`):
-   - `colonne_thermique_extreme_est` (`updraft`, `[2040.0, -1120.0]`, `alt_km: 54.0`, `radius_m: 240.0`, `height_km: 8.0`, `vertical_ms: 11.5`, `swirl_ms: 2.0`, `lightning_rate: 0.0`)
-   - `colonne_thermique_extreme_ouest` (`updraft`, `[-2060.0, -960.0]`, `alt_km: 55.0`, `radius_m: 240.0`, `height_km: 8.0`, `vertical_ms: 11.5`, `swirl_ms: 2.0`, `lightning_rate: 0.0`)
-   - `maelstrom_sud_est` (`storm_vortex`, `[1260.0, 1780.0]`, `alt_km: 46.5`, `radius_m: 180.0`, `height_km: 6.0`, `vertical_ms: 6.5`, `swirl_ms: 14.0`, `lightning_rate: 0.40`)
-   - `abime_sud_ouest` (`downdraft`, `[-1860.0, 1120.0]`, `alt_km: 49.0`, `radius_m: 220.0`, `height_km: 5.0`, `vertical_ms: -10.0`, `swirl_ms: 4.0`, `lightning_rate: 0.12`)
-   - Nota verifica geometrica sui nuovi habitat: tutti gli 8 nuovi habitat stanno a `alt_km >= 58.6 km`, quindi oltre `>= 58.0 km` (sopra `alt_km + height_km/2 = 59.0` per `colonne_thermique_extreme_ouest` ma distante in XZ da `-2250, -580` / `-1550, -2100`, > `420 m` comunque!). Verificare comunque nel test automatico `test_weather_cells_do_not_swallow_habitat_pads`!
+### 4. `venus_cloud_layer.gdshader` (`godot_project/shaders/venus_cloud_layer.gdshader`)
+- Aggiungere una funzione `fbm_detail(vec2 p)` a **3 ottave** (invece di 5) per `detail` nel `fragment()` (`fbm(vec2 p)` a 5 ottave resta invariata per `vertex()` e per la forma base `n`!).
+- All'inizio di `fragment()`:
+  ```glsl
+  float dist = length(world_pos.xz - CAMERA_POSITION_WORLD.xz);
+  float far_fade = 1.0 - smoothstep(fade_distance * 0.6, fade_distance, dist);
+  float vertical = abs(CAMERA_POSITION_WORLD.y - world_pos.y);
+  float close_fade = smoothstep(0.0, near_fade, vertical);
+  if (far_fade * close_fade <= 0.001) {
+      ALBEDO = cloud_color.rgb;
+      ALPHA = 0.0;
+  } else {
+      // ... calcolo fbm(p), fbm_detail(...), slope_light, cloud_color.rgb * 1.22, ecc. invariati!
+  }
+  ```
+  *(Importante: preservare esattamente le righe di contrasto verificate da `test_cloud_shader_contrast`: `slope_light = clamp(0.45 + slope * 2.8, 0.0, 1.0);`, `cloud_color.rgb * 1.22`, `0.65 + 0.7 * crest_factor`, nessuna `texture(` o `sampler2D`!)*
 
 ---
 
 ## Criteri di Accettazione
 
-1. **Spazio espanso e visuali coerenti:**
-   - `EcosystemModel.CORRIDOR_X_MIN == -3200.0`, `CORRIDOR_X_MAX == 3200.0`, `CORRIDOR_SPAN_M == 6400.0`.
-   - `ChaseCamera.far >= 8500.0`, `RadarMinimap.RADAR_RANGE_M == 1400.0`, `AtmosphereVisuals.CLOUD_PLANE_SIZE == 5600.0`, `BILLOW_SPAN_M == 1800.0`.
-   - Tutti i `75` organismi ricadono dentro `[-3200.0, 3200.0)`.
-2. **Molti habitat della colonia di alta quota con modelli diversi:**
-   - `18` habitat in totale (`14` ad alta quota `>= 58 km`, max `62.8 km`), i 4 storici invariati.
-   - `HabitatStation` costruisce tutti i `7` stili (`frontier_aerostat`, `bio_trawler`, `colony_relay`, `colony_aerostat`, `colony_spire`, `colony_catamaran`, `colony_observatory`), ciascuno con geometria distinta, `DockArea` libera (`PAD_CLEAR_RADIUS = 10.5` non invaso da `HullBody`) e materiali metallici/steempunk.
-3. **Nuovi trawlers di profondità e altri floater sparsi:**
-   - `10` gruppi di trawler (`31` unità), `7` branchi (`29` unità) e `15` wild floaters solitari = `75` organismi totali, con separazione spaziale netta tra gruppi nuovi e tra habitat.
-   - `FloatingOrganism` costruisce i 4 modelli distinti di trawler (`standard`, `bathyscaphe`, `siphonophore`, `dredge_brig`) tutti rigorosamente opachi (`TRANSPARENCY_ALPHA` assente) e con `HullBody` sotto `CrownBody`.
+1. **Riduzione drastica di Draw Call e Materiali senza perdere ricchezza visiva:**
+   - Nella scena `Main` istanziata:
+     - Totale `MeshInstance3D` in scena **`<= 2200`** (rispetto alle `6.887` attuali: riduzione **>= 68%**!).
+     - Totale istanze uniche di `Material` (`material_override`) in scena **`<= 85`** (rispetto alle `2.901` attuali: riduzione **>= 97%**!).
+   - Ogni `HabitatStation` espone `baked_part_count >= 60` e `baked_metallic_part_count >= 20`, mentre dopo il bake ha **`<= 25` `MeshInstance3D`** figli/discendenti! (Aggiornare `_test_new_habitat_styles` e `_test_steampunk_habitats` per verificare sia la ricchezza pre-bake tramite `baked_part_count` / vertici della mesh fusa, sia il basso numero di draw call post-bake).
+2. **Zero Pop-in e Luci Ottimizzate:**
+   - Nessun habitat o corpo principale di organismo viene nascosto in lontananza (`Dome`, scafi e `BakedMesh_*` degli habitat hanno `visibility_range_end == 0.0`, quindi visibili fino a `far = 8500 m`).
+   - Tutte le `OmniLight3D` di `HabitatStation` e `FloatingOrganism` hanno `distance_fade_enabled == true`.
+   - Le mesh dei tentacoli/reti usano `VISIBILITY_RANGE_FADE_SELF` (`visibility_range_end == 1500.0`, `visibility_range_end_margin == 250.0`).
+3. **LOD Fisica & CPU trasparente:**
+   - Con `lod_target` lontano (`> 1100 m`), `_pad_body`/`_hull_body`/`_crown_body` hanno `collision_layer == 0` (niente costo PhysicsServer3D), la deriva `position` continua a muoversi fluidamente ad ogni frame, e riavvicinandosi entro `280 m` `collision_layer` torna subito `1` permettendo collisioni e attracco normali!
 4. **Suite verdi al 100%:**
-   - Aggiornare i conteggi/contratti nei test esistenti e aggiungere i test per i nuovi stili `HabitatStation` (inclusa verifica `PAD_CLEAR_RADIUS`), le nuove varianti di trawler/floater, e i nuovi dati in `godot_project/tests/test_runner.gd` e `tests/python/test_godot_project.py`.
+   - Aggiungere un test dedicato `_test_scene_performance_budget` in `godot_project/tests/test_runner.gd` e i corrispondenti test statici/contratto in `tests/python/test_godot_project.py`.
    - `godot --headless --path godot_project --script res://tests/test_runner.gd` -> 0 fallimenti.
    - `pytest -v tests/python/test_godot_project.py` -> 0 fallimenti.

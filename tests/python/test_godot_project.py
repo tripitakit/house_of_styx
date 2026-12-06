@@ -2294,14 +2294,15 @@ def test_organism_wind_trail_and_weather_source():
                 "var has_docked_pilot: bool = false", "var _wrap_shift_x: float = 0.0",
                 'const WeatherSystemScript := preload("res://src/weather_system.gd")'):
         assert sig in text, sig
-    mot = func_body(text, "_update_motion")
+    mot = func_body(text, "_update_motion") + func_body(text, "_follow_weather")
     for k in ("if not has_docked_pilot:", "EcosystemModelScript.corridor_wrap_shift(raw_pos.x - _member_offset.x)",
               "_weather.sample_flow(base_pos + _weather_offset, alt_km, _time)", "WEATHER_MAX_HORIZ_M",
               "clampf(delta * WEATHER_FOLLOW_RATE, 0.0, 1.0)", "_weather_vel = (_weather_offset - old) / delta"):
         assert k in mot, k
-    proc = func_body(text, "_process")
+    proc = func_body(text, "_animate_secondary")
     assert "wind_trail_angles(flat)" in proc and "0.8 + flat.length() * 0.12" in proc
     assert "trail.y + cos(ph * 0.7) * TENTACLE_SWAY" in proc
+    assert "_animate_secondary()" in func_body(text, "_process")
     assert "_weather_vel" in func_body(text, "get_drift_velocity")
 
 
@@ -4461,3 +4462,136 @@ def test_wing_ui_source():
     assert re.search(r"(?m)^var wing_integrity: float = 100\.0", dash)
     assert '"WINGS %.0f%%"' in func_body(dash, "_draw_gauges")
     assert "FLIGHT_ROW2_Y + 20.0" in func_body(dash, "_draw_gauges")
+
+
+# --- Ottimizzazione FPS (SPEC #8): batching statico, materiali condivisi, luci, LOD, shader nuvole ---
+
+def lod_level(dist, docked=False, has_target=True):
+    """Replica di FloatingOrganism._compute_lod_level (0 vicino, 1 fascia media, 2 lontano)."""
+    c = gd_constants("src/floating_organism.gd")
+    if docked or not has_target:
+        return 0
+    if dist * dist > c["ANIM_FAR_RADIUS_M"] ** 2:
+        return 2
+    if dist * dist > c["ANIM_NEAR_RADIUS_M"] ** 2:
+        return 1
+    return 0
+
+
+def test_perf_lod_constants():
+    h = gd_constants("src/habitat_station.gd")
+    assert (h["PHYSICS_ACTIVE_RADIUS_M"], h["ANIM_ACTIVE_RADIUS_M"]) == (280.0, 900.0)
+    assert (h["LIGHT_FADE_BEGIN_M"], h["LIGHT_FADE_LENGTH_M"]) == (350.0, 200.0)
+    o = gd_constants("src/floating_organism.gd")
+    assert (o["PHYSICS_ACTIVE_RADIUS_M"], o["ANIM_NEAR_RADIUS_M"], o["ANIM_FAR_RADIUS_M"]) == (280.0, 450.0, 1100.0)
+    assert o["ANIM_MID_INTERVAL_S"] == 0.066 and 1.0 / o["ANIM_MID_INTERVAL_S"] > 14.0
+    assert (o["LIGHT_FADE_BEGIN_M"], o["LIGHT_FADE_LENGTH_M"]) == (180.0, 120.0)
+    assert (o["DETAIL_FADE_END_M"], o["DETAIL_FADE_MARGIN_M"]) == (1500.0, 250.0)
+    # Le luci sfumano dentro il raggio d'animazione; la dissolvenza dei cavi sta sotto far (8500 m).
+    assert o["DETAIL_FADE_END_M"] < 8500.0 and o["ANIM_FAR_RADIUS_M"] < o["DETAIL_FADE_END_M"]
+    assert o["LIGHT_FADE_BEGIN_M"] + o["LIGHT_FADE_LENGTH_M"] < o["ANIM_NEAR_RADIUS_M"]
+    assert h["LIGHT_FADE_BEGIN_M"] + h["LIGHT_FADE_LENGTH_M"] < h["ANIM_ACTIVE_RADIUS_M"]
+
+
+def test_perf_lod_level_replica():
+    assert lod_level(0.0) == 0 and lod_level(449.9) == 0
+    assert lod_level(450.1) == 1 and lod_level(1099.9) == 1
+    assert lod_level(1100.1) == 2 and lod_level(8000.0) == 2
+    assert lod_level(5000.0, docked=True) == 0, "pilota posato: tutto attivo"
+    assert lod_level(5000.0, has_target=False) == 0, "senza lod_target: tutto attivo"
+
+
+def test_perf_habitat_source():
+    text = read("src/habitat_station.gd")
+    for sig in ("var lod_target: Node3D = null", "var baked_part_count: int = 0",
+                "var baked_metallic_part_count: int = 0", "var _physics_sleeping: bool = false",
+                "static var _material_cache: Dictionary = {}"):
+        assert sig in text, sig
+    for helper in ("_mat", "_emissive", "_translucent", "_glass_mat"):
+        assert "_material_cache" in func_body(text, helper), helper
+    assert "_material_cache" not in func_body(text, "_make_emissive")
+    # Il faro e' l'unico materiale non condiviso (emissione animata).
+    beacon = func_body(text, "_build_beacon")
+    assert "_beacon_material = _make_emissive(beacon_color, 3.0)" in beacon
+    assert "_beacon_light.distance_fade_enabled = true" in beacon
+    assert "_beacon_light.distance_fade_begin = LIGHT_FADE_BEGIN_M" in beacon
+    assert "_beacon_light.distance_fade_length = LIGHT_FADE_LENGTH_M" in beacon
+    build = func_body(text, "_build")
+    assert build.index("_build_dock_area()") < build.index("_bake_static_meshes()")
+    bake = func_body(text, "_bake_static_meshes") + func_body(text, "_bake_into") + func_body(text, "_is_bakeable")
+    for k in ("baked_part_count = all_meshes.size()", "bm.metallic >= 0.6", "SurfaceTool.new()", "st.append_from(mi.mesh, surf, xf)",
+              '"BakedMesh_%d"', "baked.material_override = mat", "mat == _beacon_material", "mi.free()", "_owning_spinner(mi)"):
+        assert k in bake, k
+    assert "TRANSPARENCY_DISABLED" in func_body(text, "_is_bakeable"), "i materiali trasparenti non si fondono"
+    # Trasformazione relativa risalendo i genitori: valida anche fuori dall'albero.
+    rel = func_body(text, "_relative_transform")
+    assert "xf = (p as Node3D).transform * xf" in rel and "is_inside_tree" not in rel
+    proc = func_body(text, "_process")
+    assert "lod_target != null and is_instance_valid(lod_target)" in proc
+    assert "_base_position.distance_squared_to(lod_target.global_position)" in proc
+    assert proc.index("_sync_physics_bodies()") < proc.index("rotate_object_local")
+    assert "collision_layer = 0 if sleeping else 1" in func_body(text, "_set_physics_sleeping")
+
+
+def test_perf_organism_source():
+    text = read("src/floating_organism.gd")
+    for sig in ("var lod_target: Node3D = null", "var _knee_bends: Array[Vector2] = []",
+                "static var _material_cache: Dictionary = {}"):
+        assert sig in text, sig
+    for helper in ("_mat", "_emissive", "_opaque_organic"):
+        assert "_material_cache" in func_body(text, helper), helper
+    assert "_knee_bends.append(bend)" in text and 'knee.set_meta("bend", bend)' in text
+    assert "get_meta" not in func_body(text, "_animate_secondary"), "niente get_meta per frame"
+    fade = func_body(text, "_fade_light")
+    assert "distance_fade_enabled = true" in fade and "LIGHT_FADE_BEGIN_M" in fade and "LIGHT_FADE_LENGTH_M" in fade
+    assert text.count("_fade_light(") == 4, "beacon, gondola e dive light"
+    det = func_body(text, "_apply_detail_fade")
+    assert "visibility_range_end = DETAIL_FADE_END_M" in det and "visibility_range_end_margin = DETAIL_FADE_MARGIN_M" in det
+    assert "VISIBILITY_RANGE_FADE_SELF" in det and "_tentacles" in det
+    build = func_body(text, "_build")
+    assert build.index("_build_hull()") < build.index("_bake_anonymous_static_details()") < build.index("_apply_detail_fade()")
+    bake = func_body(text, "_bake_anonymous_static_details")
+    assert '"BakedDetails_%d"' in bake and "mi in _sacs" in bake and "st.append_from(mi.mesh, surf, xf)" in bake
+    assert 'begins_with("@")' in func_body(text, "_is_anonymous") and 'begins_with("MeshInstance3D")' in func_body(text, "_is_anonymous")
+    proc = func_body(text, "_process")
+    assert "_compute_lod_level()" in proc and "LOD_FAR" in proc and "ANIM_MID_INTERVAL_S" in proc
+    mot = func_body(text, "_update_motion")
+    assert "LOD_FAR" in mot and "lerp(Vector3.ZERO, clampf(delta * WEATHER_FOLLOW_RATE, 0.0, 1.0))" in mot
+    assert "position = base_pos + _weather_offset" in mot, "la deriva si aggiorna sempre"
+    phys = func_body(text, "_sync_physics_bodies")
+    assert "collision_layer = 1 if active else 0" in phys and "_physics_active()" in phys
+    assert phys.index("if not active:") < phys.index("force_update_transform()")
+    assert "has_docked_pilot" in func_body(text, "_compute_lod_level") and "has_docked_pilot" in func_body(text, "_physics_active")
+
+
+def test_perf_main_wires_lod_target():
+    text = read("src/main.gd")
+    assert 'station.set("lod_target", player)' in text and 'org.set("lod_target", player)' in text
+    ready = func_body(text, "_ready")
+    assert ready.index("_spawn_ecosystem()") < ready.index('station.set("lod_target", player)')
+
+
+def test_perf_cloud_shader_early_out_and_cheap_detail():
+    text = read("shaders/venus_cloud_layer.gdshader")
+    detail = text[text.index("float fbm_detail(vec2 p)"):]
+    detail = detail[:detail.index("\n}") + 2]
+    assert "i < 3" in detail, "dettaglio a 3 ottave"
+    fbm = text[text.index("float fbm(vec2 p)"):]
+    fbm = fbm[:fbm.index("\n}") + 2]
+    assert "i < 5" in fbm, "fbm base a 5 ottave (vertex e forma)"
+    frag = text[text.index("void fragment()"):]
+    assert "fbm_detail(" in frag and "detail = fbm(" not in frag
+    assert frag.index("far_fade * close_fade <= 0.001") < frag.index("fbm(p)"), "early-out prima dell'fBm"
+    assert "ALPHA = 0.0;" in frag and "else {" in frag
+    # Le ottave tolte non cambiano media e contrasto: 0.96875 (5 ottave) / 0.875 (3 ottave).
+    assert abs(0.96875 / 0.875 - 1.1071) < 1e-3 and "return v * 1.1071;" in detail
+    assert "texture(" not in text and "sampler2D" not in text
+    vertex = text[text.index("void vertex()"):text.index("void fragment()")]
+    assert "fbm_detail" not in vertex, "il rilievo usa l'fBm completo"
+
+
+def test_perf_budget_documented_in_runner():
+    runner = (PROJECT / "tests" / "test_runner.gd").read_text(encoding="utf-8")
+    for name in ("_test_scene_performance_budget", "_test_habitat_lod", "_test_organism_lod", "_test_shared_materials_and_fade"):
+        assert "func %s(" % name in runner, name
+        assert '"%s"' % name.replace("_test_", "") in runner or name in runner

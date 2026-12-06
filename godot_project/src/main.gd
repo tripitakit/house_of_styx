@@ -75,6 +75,12 @@ func _ready() -> void:
 	player.connect("respawned", _on_player_respawned)
 	player.connect("collided", _on_player_collided)
 
+	# LOD di prossimita': fisica e animazioni CPU di habitat e organismi dipendono dal pilota.
+	for station in stations:
+		station.set("lod_target", player)
+	for org in organisms:
+		org.set("lod_target", player)
+
 	visuals.call("setup", atmosphere, player)
 	visuals.call("setup_weather", weather.cells)
 	hud.call("setup", player, chase_camera, stations, weather.cells, organisms)

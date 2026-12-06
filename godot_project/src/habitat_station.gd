@@ -24,6 +24,12 @@ const PAD_CLEAR_RADIUS: float = 10.5
 const BEACON_MAST_XZ: Vector2 = Vector2(-6.4, 6.4)
 const PAD_CLEAR_Y_MIN: float = -0.5
 const PAD_CLEAR_Y_MAX: float = 11.0
+## LOD di prossimita' (pilota = lod_target): fisica e animazioni CPU solo entro questi raggi.
+const PHYSICS_ACTIVE_RADIUS_M: float = 280.0
+const ANIM_ACTIVE_RADIUS_M: float = 900.0
+## Le luci dei fari sfumano con la distanza (nessuna luce inviata allo shader oltre il fade).
+const LIGHT_FADE_BEGIN_M: float = 350.0
+const LIGHT_FADE_LENGTH_M: float = 200.0
 
 var habitat_id: String = "habitat"
 var display_name: String = "Habitat"
@@ -45,6 +51,14 @@ var _pad_body: StaticBody3D
 var _spinners: Array[Node3D] = []
 var _spinner_speeds: Array[float] = []
 var _built: bool = false
+## Bersaglio del LOD (il pilota, impostato da Main). Se null fisica e animazioni restano sempre attive.
+var lod_target: Node3D = null
+## Mesh e mesh metalliche (metallic >= 0.6) della stazione PRIMA del baking statico.
+var baked_part_count: int = 0
+var baked_metallic_part_count: int = 0
+var _physics_sleeping: bool = false
+## Materiali condivisi tra tutte le stazioni (stessi parametri -> stessa istanza).
+static var _material_cache: Dictionary = {}
 
 
 ## Configura l'habitat dai dati JSON normalizzati di AtmosphereModel.
@@ -72,13 +86,34 @@ func _process(delta: float) -> void:
 	_bob_time += delta
 	position = _base_position + Vector3(0.0, sin(_bob_time * BOB_SPEED + _bob_phase) * BOB_AMPLITUDE, 0.0)
 	rotation.z = sin(_bob_time * BOB_SPEED * 0.7 + _bob_phase) * 0.012
-	_sync_physics_bodies()
+	var near_phys := true
+	var near_anim := true
+	if lod_target != null and is_instance_valid(lod_target):
+		var dist_sq := _base_position.distance_squared_to(lod_target.global_position)
+		near_phys = dist_sq <= PHYSICS_ACTIVE_RADIUS_M * PHYSICS_ACTIVE_RADIUS_M
+		near_anim = dist_sq <= ANIM_ACTIVE_RADIUS_M * ANIM_ACTIVE_RADIUS_M
+	_set_physics_sleeping(not near_phys)
+	if near_phys:
+		_sync_physics_bodies()
+	if not near_anim:
+		return
 	for i in range(_spinners.size()):
 		_spinners[i].rotate_object_local(Vector3.FORWARD, delta * _spinner_speeds[i])
 	if _beacon_light:
 		var pulse := 0.5 + 0.5 * sin(_bob_time * 3.2)
 		_beacon_light.light_energy = 1.2 + 2.4 * pulse
 		_beacon_material.emission_energy_multiplier = 1.0 + 3.0 * pulse
+
+
+## Lontano dal pilota i corpi statici escono dal PhysicsServer (collision_layer 0): nessun costo
+## e nessun contatto possibile; entro il raggio tornano subito sul layer 1.
+func _set_physics_sleeping(sleeping: bool) -> void:
+	if sleeping == _physics_sleeping:
+		return
+	_physics_sleeping = sleeping
+	for body in [_pad_body, _hull_body]:
+		if body != null and is_instance_valid(body):
+			(body as StaticBody3D).collision_layer = 0 if sleeping else 1
 
 
 ## Il physics server riceve subito la nuova posa (niente scafo "in ritardo" di un frame).
@@ -136,6 +171,7 @@ func _build() -> void:
 	_build_pad_details()
 	_build_beacon()
 	_build_dock_area()
+	_bake_static_meshes()
 
 
 # --- Elementi comuni ----------------------------------------------------------
@@ -270,13 +306,17 @@ func _build_beacon() -> void:
 	var bulb := SphereMesh.new()
 	bulb.radius = 0.7
 	bulb.height = 1.4
-	_beacon_material = _emissive(beacon_color, 3.0)
+	# Unico materiale non condiviso: l'emissione pulsa nel tempo (vedi _process).
+	_beacon_material = _make_emissive(beacon_color, 3.0)
 	_add_mesh(self, bulb, _beacon_material, Vector3(BEACON_MAST_XZ.x, 8.6, BEACON_MAST_XZ.y))
 	_beacon_light = OmniLight3D.new()
 	_beacon_light.light_color = beacon_color
 	_beacon_light.omni_range = 70.0
 	_beacon_light.light_energy = 2.0
 	_beacon_light.position = Vector3(BEACON_MAST_XZ.x, 9.0, BEACON_MAST_XZ.y)
+	_beacon_light.distance_fade_enabled = true
+	_beacon_light.distance_fade_begin = LIGHT_FADE_BEGIN_M
+	_beacon_light.distance_fade_length = LIGHT_FADE_LENGTH_M
 	add_child(_beacon_light)
 
 
@@ -762,6 +802,38 @@ func _box(size: Vector3) -> BoxMesh:
 
 
 func _mat(color: Color, roughness: float, metallic: float = 0.0) -> StandardMaterial3D:
+	var key := "m|%s|%.4f|%.4f" % [_color_key(color), roughness, metallic]
+	if not _material_cache.has(key):
+		_material_cache[key] = _make_mat(color, roughness, metallic)
+	return _material_cache[key]
+
+
+func _emissive(color: Color, energy: float) -> StandardMaterial3D:
+	var key := "e|%s|%.4f" % [_color_key(color), energy]
+	if not _material_cache.has(key):
+		_material_cache[key] = _make_emissive(color, energy)
+	return _material_cache[key]
+
+
+func _translucent(color: Color) -> StandardMaterial3D:
+	var key := "t|%s" % _color_key(color)
+	if not _material_cache.has(key):
+		var m := _make_mat(color, 0.3)
+		# Pre-pass di profondita': resta organico e traslucido ma scrive nel depth buffer,
+		# quindi non sparisce dietro i banchi di nuvole trasparenti.
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_DEPTH_PRE_PASS
+		m.cull_mode = BaseMaterial3D.CULL_DISABLED
+		m.rim_enabled = true
+		m.rim = 0.6
+		_material_cache[key] = m
+	return _material_cache[key]
+
+
+static func _color_key(color: Color) -> String:
+	return "%.4f,%.4f,%.4f,%.4f" % [color.r, color.g, color.b, color.a]
+
+
+func _make_mat(color: Color, roughness: float, metallic: float = 0.0) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.albedo_color = color
 	m.roughness = roughness
@@ -769,22 +841,11 @@ func _mat(color: Color, roughness: float, metallic: float = 0.0) -> StandardMate
 	return m
 
 
-func _emissive(color: Color, energy: float) -> StandardMaterial3D:
-	var m := _mat(color, 0.4)
+func _make_emissive(color: Color, energy: float) -> StandardMaterial3D:
+	var m := _make_mat(color, 0.4)
 	m.emission_enabled = true
 	m.emission = color
 	m.emission_energy_multiplier = energy
-	return m
-
-
-func _translucent(color: Color) -> StandardMaterial3D:
-	var m := _mat(color, 0.3)
-	# Pre-pass di profondita': resta organico e traslucido ma scrive nel depth buffer,
-	# quindi non sparisce dietro i banchi di nuvole trasparenti.
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_DEPTH_PRE_PASS
-	m.cull_mode = BaseMaterial3D.CULL_DISABLED
-	m.rim_enabled = true
-	m.rim = 0.6
 	return m
 
 
@@ -819,7 +880,107 @@ func _iron_mat() -> StandardMaterial3D:
 
 
 func _glass_mat() -> StandardMaterial3D:
-	var m := _mat(Color(0.7, 0.85, 0.9, 0.35), 0.05, 0.2)
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	m.cull_mode = BaseMaterial3D.CULL_DISABLED
-	return m
+	if not _material_cache.has("glass"):
+		var m := _make_mat(Color(0.7, 0.85, 0.9, 0.35), 0.05, 0.2)
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_material_cache["glass"] = m
+	return _material_cache["glass"]
+
+
+# --- Static mesh baking ---------------------------------------------------------------
+
+## Fonde le micro-mesh statiche in un'unica mesh per materiale (stesso aspetto, una draw call
+## per materiale). Restano intatti: contenitori (PadDetails, DockArea, PadBody, HullBody), il
+## bulbo del faro (emissione animata) e i materiali trasparenti (l'ordinamento della trasparenza
+## dipende dalle singole istanze). Le mesh degli spinner si fondono dentro il proprio spinner
+## (per materiale), cosi' continuano a ruotare.
+func _bake_static_meshes() -> void:
+	var all_meshes: Array[MeshInstance3D] = []
+	_collect_meshes(self, all_meshes)
+	baked_part_count = all_meshes.size()
+	baked_metallic_part_count = 0
+	for mi in all_meshes:
+		var bm := mi.material_override as BaseMaterial3D
+		if bm != null and bm.metallic >= 0.6:
+			baked_metallic_part_count += 1
+	var static_meshes: Array[MeshInstance3D] = []
+	var spinner_meshes: Dictionary = {}
+	for mi in all_meshes:
+		if not _is_bakeable(mi):
+			continue
+		var spinner := _owning_spinner(mi)
+		if spinner == null:
+			static_meshes.append(mi)
+		else:
+			if not spinner_meshes.has(spinner):
+				spinner_meshes[spinner] = [] as Array[MeshInstance3D]
+			(spinner_meshes[spinner] as Array[MeshInstance3D]).append(mi)
+	_bake_into(self, static_meshes, "BakedMesh_%d")
+	for spinner: Node3D in spinner_meshes.keys():
+		var members: Array[MeshInstance3D] = spinner_meshes[spinner]
+		_bake_into(spinner, members, "BakedSpin_%d")
+
+
+func _is_bakeable(mi: MeshInstance3D) -> bool:
+	var mat := mi.material_override
+	if mat == null or mi.mesh == null or mat == _beacon_material:
+		return false
+	return not (mat is BaseMaterial3D and (mat as BaseMaterial3D).transparency != BaseMaterial3D.TRANSPARENCY_DISABLED)
+
+
+## Raggruppa per istanza di materiale e sostituisce ogni gruppo (>= 2 mesh) con una sola
+## MeshInstance3D figlia di `host`. Le trasformazioni sono relative a `host`.
+func _bake_into(host: Node3D, meshes: Array[MeshInstance3D], name_pattern: String) -> void:
+	var groups: Dictionary = {}
+	for mi in meshes:
+		if not groups.has(mi.material_override):
+			groups[mi.material_override] = [] as Array[MeshInstance3D]
+		(groups[mi.material_override] as Array[MeshInstance3D]).append(mi)
+	var index := 0
+	for mat: Material in groups.keys():
+		var members: Array[MeshInstance3D] = groups[mat]
+		if members.size() < 2:
+			continue
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for mi in members:
+			var xf := _relative_transform(mi, host)
+			for surf in range(mi.mesh.get_surface_count()):
+				st.append_from(mi.mesh, surf, xf)
+		var baked := MeshInstance3D.new()
+		baked.name = name_pattern % index
+		baked.mesh = st.commit()
+		baked.material_override = mat
+		host.add_child(baked)
+		index += 1
+		for mi in members:
+			mi.get_parent().remove_child(mi)
+			mi.free()
+
+
+func _collect_meshes(node: Node, out: Array[MeshInstance3D]) -> void:
+	for child in node.get_children():
+		if child is MeshInstance3D:
+			out.append(child)
+		_collect_meshes(child, out)
+
+
+## Spinner che contiene la mesh (null se statica).
+func _owning_spinner(mi: Node) -> Node3D:
+	var p := mi.get_parent()
+	while p != null and p != self:
+		if p in _spinners:
+			return p as Node3D
+		p = p.get_parent()
+	return null
+
+
+## Trasformazione della mesh rispetto a `host`, valida anche fuori dallo SceneTree.
+func _relative_transform(mi: Node3D, host: Node) -> Transform3D:
+	var xf := Transform3D.IDENTITY
+	var p: Node = mi
+	while p != null and p != host:
+		xf = (p as Node3D).transform * xf
+		p = p.get_parent()
+	return xf
